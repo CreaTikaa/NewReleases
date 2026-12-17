@@ -379,6 +379,52 @@ api.get('/subscriptions', (_req, res) => {
   res.json({ subscriptions: rows });
 });
 
+// --- Recent releases (out, not listened yet) ----------------------------------
+// Out in the window: dated from `recent_from` up to today (a future date is not
+// out yet). An undated release counts by the day it was first seen, but only if
+// a poll found it after the artist's first catalog import: otherwise following
+// an artist would fill the list with its whole undated back catalog.
+const RECENT_UNLISTENED_SQL = `r.listened_at IS NULL AND (
+    date(r.release_date) BETWEEN @recent_from AND @today
+    OR (date(r.release_date) IS NULL AND a.notify_baseline_at IS NOT NULL
+        AND datetime(r.first_seen_at) > datetime(a.notify_baseline_at)
+        AND date(r.first_seen_at) BETWEEN @recent_from AND @today)
+  )`;
+
+/** First day of a window of `days` days that ends today (local calendar). */
+function recentFrom(days: number): string {
+  const [y, m, d] = localToday().split('-').map(Number);
+  const from = new Date(Date.UTC(y, m - 1, d - (days - 1)));
+  return from.toISOString().slice(0, 10);
+}
+
+api.get('/releases/recent-count', (req, res) => {
+  const q = z.object({ days: z.coerce.number().int().min(1).max(365).default(90) }).safeParse(req.query);
+  if (!q.success) return res.status(400).json({ error: q.error.flatten() });
+  const row = db.prepare(`
+    SELECT COUNT(*) AS n
+    FROM releases r
+    JOIN artists a ON a.id = r.artist_id
+    JOIN subscriptions s ON s.artist_id = a.id
+    WHERE r.state IN ('notified', 'pending') AND a.hidden_at IS NULL AND ${RECENT_UNLISTENED_SQL}
+  `).get({ today: localToday(), recent_from: recentFrom(q.data.days) }) as { n: number };
+  res.json({ count: row.n, days: q.data.days });
+});
+
+const ListenedSchema = z.object({ listened: z.boolean() });
+api.post('/releases/:id/listened', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' });
+  const parsed = ListenedSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const row = db.prepare('SELECT listened_at FROM releases WHERE id = ?').get(id) as { listened_at: string | null } | undefined;
+  if (!row) return res.status(404).json({ error: 'not found' });
+  // Ticking an already-ticked release keeps its first date.
+  const value = parsed.data.listened ? (row.listened_at ?? new Date().toISOString()) : null;
+  db.prepare('UPDATE releases SET listened_at = ? WHERE id = ?').run(value, id);
+  res.json({ ok: true, listened_at: value });
+});
+
 api.get('/releases', (req, res) => {
   const q = z.object({
     artist_id: z.coerce.number().int().positive().optional(),
@@ -388,9 +434,10 @@ api.get('/releases', (req, res) => {
     listen_later: z.coerce.number().optional(),
     upcoming: z.coerce.number().optional(),
     previews: z.coerce.number().optional(),
+    recent_days: z.coerce.number().int().min(1).max(365).optional(),
   }).safeParse(req.query);
   if (!q.success) return res.status(400).json({ error: q.error.flatten() });
-  const { artist_id, since, min_score, limit, listen_later, upcoming, previews } = q.data;
+  const { artist_id, since, min_score, limit, listen_later, upcoming, previews, recent_days } = q.data;
 
   const where: string[] = [`r.state IN ('notified', 'pending')`];
   const params: Record<string, unknown> = {};
@@ -404,6 +451,11 @@ api.get('/releases', (req, res) => {
   if (since)     { where.push('COALESCE(r.release_date, r.first_seen_at) >= @since'); params.since = since; }
   if (min_score !== undefined) { where.push('r.confidence_score >= @min_score'); params.min_score = min_score; }
   if (listen_later) where.push('r.listen_later_at IS NOT NULL');
+  if (recent_days) {
+    where.push(RECENT_UNLISTENED_SQL);
+    params.today = localToday();
+    params.recent_from = recentFrom(recent_days);
+  }
   if (upcoming) {
     // Four things were wrong with `r.release_date > date('now')`:
     //  1. date('now') is UTC. When the server's local timezone is ahead of UTC,

@@ -1160,6 +1160,29 @@ body.art-hidden .release-row { grid-template-columns: 1fr auto auto auto; }
 .later-btn:hover { border-color: var(--accent-dim); color: var(--text); }
 .later-btn.on { background: var(--accent-soft); border-color: var(--accent-dim); color: var(--accent); }
 
+/* Listen-later button and "Listened" box share the actions cell. */
+.row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.listened-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px 3px 7px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.listened-box:hover { border-color: var(--accent-dim); color: var(--text); }
+.listened-box input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.listened-box:has(input:checked) { background: var(--accent-soft); border-color: var(--accent-dim); color: var(--accent); }
+.release-row.is-listened .release-meta,
+.release-row.is-listened .art { opacity: 0.5; }
+.release-row.leaving { opacity: 0; transform: translateX(12px); transition: opacity 0.25s, transform 0.25s; }
+.recent-row { margin-bottom: 2px; }
+
 /* Sidebar badges */
 .label-badge {
   font-size: 10px;
@@ -1241,7 +1264,7 @@ body.art-hidden .release-row { grid-template-columns: 1fr auto auto auto; }
 
 @media (max-width: 760px) {
   .release-row { grid-template-columns: 48px 1fr auto; }
-  .later-btn { grid-column: 2 / 4; justify-self: start; }
+  .row-actions { grid-column: 2 / 4; justify-self: start; }
   body.art-hidden .release-row { grid-template-columns: 1fr auto; }
   .bar-row { grid-template-columns: 80px 1fr 38px; }
 }
@@ -1316,7 +1339,7 @@ body.art-hidden .release-row { grid-template-columns: 1fr auto auto auto; }
   }
   .release-row .art, .release-row .art-placeholder { grid-area: art; align-self: start; }
   .release-row .release-meta { grid-area: meta; }
-  .release-row .later-btn { grid-area: later; justify-self: start; }
+  .release-row .row-actions { grid-area: later; justify-self: start; }
   .release-row .date { grid-area: date; justify-self: start; }
   .release-row a.listen,
   .release-row > span:last-child { grid-area: listen; justify-self: end; }
