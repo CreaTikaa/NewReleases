@@ -9,6 +9,7 @@ import type { ReleaseRow } from '../types.js';
 import { runAllOnce, runArtistOnce, adapterHealthReport } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
 import { EDITABLE_KEYS, SECRET_KEYS, settingsView, writeEnv, readEnv, isSafeEnvValue } from '../settings.js';
+import { parseDiscordMention } from '../notifications/sender.js';
 import * as spotify from '../adapters/spotify.js';
 import * as deezer from '../adapters/deezer.js';
 import * as mb from '../adapters/musicbrainz.js';
@@ -51,6 +52,10 @@ api.post('/settings', (req, res) => {
   const bad = Object.entries(parsed.data).filter(([, v]) => !isSafeEnvValue(v)).map(([k]) => k);
   if (bad.length) {
     return res.status(400).json({ error: `Line breaks are not allowed in settings: ${bad.join(', ')}` });
+  }
+  const mention = parsed.data.DISCORD_MENTION;
+  if (mention && !parseDiscordMention(mention)) {
+    return res.status(400).json({ error: 'DISCORD_MENTION must be everyone, here, a Discord user ID, or empty' });
   }
   const updates: Record<string, string> = {};
   for (const [k, v] of Object.entries(parsed.data)) {
