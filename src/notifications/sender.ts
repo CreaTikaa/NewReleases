@@ -99,11 +99,16 @@ function discordText(s: string, max = 200): string {
   return cut.replace(/[\\*_~`|<>@[\]()]/g, (c) => `\\${c}`);
 }
 
+/** A URL safe inside a markdown link: parentheses and spaces would end it early. */
+function markdownLinkTarget(url: string): string {
+  return url.replace(/[() ]/g, (c) => ({ '(': '%28', ')': '%29', ' ': '%20' }[c]!));
+}
+
 /**
- * The webhook payload. Message text: the ping, "New release from Artist:
- * Title", then "Listen here : <link>" (angle brackets stop Discord adding its
- * own link preview under ours). allowed_mentions limits pings to the
- * configured one, so a title can never ping anyone.
+ * The webhook payload. Everything sits in the embed: "New release from
+ * Artist: Title", then a "Listen here" link, the date and the cover. Only the
+ * ping goes in the message text, because Discord never pings from an embed.
+ * allowed_mentions limits pings to the configured one.
  */
 export function buildDiscordPayload(
   release: ReleaseRow,
@@ -111,14 +116,12 @@ export function buildDiscordPayload(
   url: string | null,
   mention: DiscordMention | null,
 ): Record<string, unknown> {
-  const lines = [
-    `${mention ? `${mention.text} ` : ''}New release from ${discordText(artistName)}: ${discordText(release.display_title)}`,
-    url ? `Listen here : <${url}>` : '',
-  ].filter(Boolean);
+  const description = [
+    `New release from **${discordText(artistName)}**: ${discordText(release.display_title)}`,
+    url ? `**[Listen here](${markdownLinkTarget(url)})**` : '',
+  ].filter(Boolean).join('\n\n');
   const embed: Record<string, unknown> = {
-    author: { name: artistName },
-    title: release.display_title,
-    url: url ?? undefined,
+    description,
     color: 0x3b82f6,
     fields: release.release_date
       ? [{ name: 'Release date', value: release.release_date.slice(0, 10), inline: true }]
@@ -128,7 +131,7 @@ export function buildDiscordPayload(
     footer: { text: 'NewReleases' },
   };
   return {
-    content: lines.join('\n'),
+    ...(mention ? { content: mention.text } : {}),
     embeds: [embed],
     allowed_mentions: mention?.allowed_mentions ?? { parse: [] },
   };
