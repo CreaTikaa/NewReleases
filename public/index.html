@@ -10,7 +10,7 @@
   <link rel="apple-touch-icon" href="/icons/logo-192.png" />
   <meta name="theme-color" content="#0f1012" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="stylesheet" href="/style.css?v=33" />
+  <link rel="stylesheet" href="/style.css?v=34" />
 </head>
 <body>
   <div class="app-shell">
@@ -98,6 +98,10 @@
             <input type="text" name="q" placeholder="Artist name, or paste a Spotify / MusicBrainz / Apple Music / Deezer / Bandcamp URL" required autofocus />
             <button type="submit">Search</button>
           </div>
+          <label class="fast-search muted small" title="Leaves out iTunes and gives each source 1.2 s at most; labels load just after the artists.">
+            <input type="checkbox" id="fast-search" />
+            Faster Search <span class="fast-search-hint">(no iTunes, about 1 s)</span>
+          </label>
         </form>
         <div id="search-results" class="search-results"></div>
       </div>
@@ -234,7 +238,7 @@
   </footer>
 
   <script src="/themes.js?v=2"></script>
-  <script src="/app.js?v=27"></script>
+  <script src="/app.js?v=28"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});

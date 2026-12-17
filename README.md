@@ -73,6 +73,12 @@ Each source has its own poll interval. MusicBrainz requests are held to one per 
 and iTunes to about one every 3.5 seconds. Artists with no release in the last 18 months
 are polled half as often, and after 36 months a quarter as often.
 
+Those limits also slow down the artist search: a name search takes about 4 seconds,
+most of it waiting for iTunes. Tick **Faster Search** under the search box for an answer
+in about 1 second. It leaves iTunes out and shows what Spotify, Deezer and MusicBrainz
+return within 1.2 seconds. Labels, and MusicBrainz when it is late, appear a moment later.
+The page remembers the choice.
+
 ## How releases are scored
 
 Each release starts at 0. Signals add to the score or take from it, and the total is

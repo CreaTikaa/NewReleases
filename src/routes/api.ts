@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { config } from '../config.js';
-import { searchAll, upsertArtist } from '../artistResolver.js';
+import { searchAll, searchMore, upsertArtist } from '../artistResolver.js';
 import type { ReleaseRow } from '../types.js';
 import { runAllOnce, runArtistOnce, adapterHealthReport } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
@@ -265,7 +265,19 @@ api.get('/search', async (req, res) => {
   const q = z.string().min(1).max(120).safeParse(req.query.q);
   if (!q.success) return res.status(400).json({ error: 'q required' });
   try {
-    res.json(await searchAll(q.data));
+    res.json(await searchAll(q.data, { fast: req.query.fast === '1' }));
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Faster Search leaves labels (and MusicBrainz artists that came too late)
+// out of /search; the page asks for them here.
+api.get('/search/more', async (req, res) => {
+  const q = z.string().min(1).max(120).safeParse(req.query.q);
+  if (!q.success) return res.status(400).json({ error: 'q required' });
+  try {
+    res.json(await searchMore(q.data, req.query.musicbrainz === '1'));
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

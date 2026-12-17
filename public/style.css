@@ -1009,6 +1009,17 @@ body.player-visible .app-shell { height: calc(100vh - 72px); }
 }
 .search-row button:hover { background: var(--accent-dim); }
 
+.fast-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.fast-search input { accent-color: var(--accent); margin: 0; }
+.fast-search-hint { opacity: 0.75; }
+
 .search-results { margin-top: 14px; display: grid; gap: 14px; }
 .search-hint {
   font-size: 12px;

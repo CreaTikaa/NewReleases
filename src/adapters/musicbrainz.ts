@@ -4,11 +4,14 @@ import type { ArtistRow, RawEvidence, ReleaseKind } from '../types.js';
 
 const BASE = 'https://musicbrainz.org/ws/2';
 
-let lastCallAt = 0;
+// Each call books the next free slot before it sleeps, so callers waiting at
+// the same time go out 1.1 s apart instead of together.
+let nextSlotAt = 0;
 async function gate(): Promise<void> {
-  const since = Date.now() - lastCallAt;
-  if (since < 1100) await sleep(1100 - since);
-  lastCallAt = Date.now();
+  const now = Date.now();
+  const at = Math.max(now, nextSlotAt);
+  nextSlotAt = at + 1100;
+  if (at > now) await sleep(at - now);
 }
 
 async function mbGet<T>(pathname: string, params: Record<string, string>): Promise<T> {
