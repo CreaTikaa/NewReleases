@@ -123,15 +123,24 @@ function mapKind(t?: string, total?: number): ReleaseKind {
   }
 }
 
+/** Highest `limit` Spotify accepts on /artists/{id}/albums. */
+const SPOTIFY_ALBUMS_LIMIT = 10;
+
 export async function fetchEvidenceForArtist(artist: ArtistRow): Promise<RawEvidence[]> {
   if (!config.spotify.enabled || !artist.spotify_id) return [];
   type Resp = { items?: SpotifyAlbum[] };
-  const r = await sget<Resp>(`/artists/${artist.spotify_id}/albums`, {
-    include_groups: 'album,single',
-    limit: '50',
-    market: config.spotify.market,
-  });
-  const items = r.items ?? [];
+  // Spotify now answers 400 "Invalid limit" above 10 on this endpoint. With
+  // include_groups=album,single it lists every album before any single, so an
+  // artist with 10+ albums would never show a new single: ask once per group,
+  // each newest first.
+  const pages = await Promise.all(['album', 'single'].map((group) =>
+    sget<Resp>(`/artists/${artist.spotify_id}/albums`, {
+      include_groups: group,
+      limit: String(SPOTIFY_ALBUMS_LIMIT),
+      market: config.spotify.market,
+    })));
+  const seen = new Set<string>();
+  const items = pages.flatMap((p) => p.items ?? []).filter((a) => !seen.has(a.id) && !!seen.add(a.id));
   const out: RawEvidence[] = [];
   for (const a of items) {
     out.push({
