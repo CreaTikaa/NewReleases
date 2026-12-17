@@ -10,6 +10,7 @@ import * as rss from './adapters/rss.js';
 import { ingestEvidence } from './pipeline/ingest.js';
 import { dispatchPendingNotifications, baselineArtist } from './notifications/sender.js';
 import { linkArtistIfMissing } from './spotifyLinks.js';
+import { refreshArtistImage } from './artistImages.js';
 
 type Adapter = (a: ArtistRow) => Promise<RawEvidence[]>;
 
@@ -138,6 +139,8 @@ export async function runAllOnce(): Promise<void> {
     baselineArtist(artist.id);
     // Artists without a Spotify ID get one here (retried hourly when unlinked).
     await linkArtistIfMissing(artist.id);
+    // Sidebar picture: fetched once, then checked weekly.
+    await refreshArtistImage(artist.id);
   }
   const sent = await dispatchPendingNotifications();
   if (sent) console.log(`[notify] sent ${sent} email(s)`);
@@ -153,6 +156,7 @@ export async function runArtistOnce(artistId: number): Promise<void> {
   }
   baselineArtist(artist.id);
   await linkArtistIfMissing(artist.id, { force: true });
+  await refreshArtistImage(artist.id);
   await dispatchPendingNotifications();
 }
 
