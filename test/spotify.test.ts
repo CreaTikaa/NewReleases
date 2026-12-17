@@ -48,3 +48,14 @@ test('item 14: a 403 pauses Spotify, which comes back after the cooldown', async
   const ev = await spotify.fetchEvidenceForArtist(artist);
   assert.equal(ev.length, 1);
 });
+
+test('artist albums: one request per group, limit 10, results merged without duplicates', async () => {
+  forbid = false;
+  const before = calls.length;
+  const ev = await spotify.fetchEvidenceForArtist(artist);
+  const albumCalls = calls.slice(before).filter((c) => c.includes('/artists/sp1/albums')).map((c) => new URL(c));
+  assert.deepEqual(albumCalls.map((u) => u.searchParams.get('include_groups')).sort(), ['album', 'single']);
+  for (const u of albumCalls) assert.equal(u.searchParams.get('limit'), '10');
+  // The mock answers the same release to both requests: it must appear once.
+  assert.equal(ev.length, 1);
+});
