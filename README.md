@@ -137,8 +137,9 @@ up in the app.
   messages are printed to the console.
 - **Discord:** set `DISCORD_WEBHOOK_URL`. Messages are spaced about two seconds apart to
   stay under Discord's rate limit.
-  Each message reads "New release from Artist: Title" with a "Listen here" Spotify link,
-  and can ping someone: set `DISCORD_MENTION` to `everyone`, `here` or a Discord user ID.
+  Each message is one embed reading "New release from Artist: Title" with a "Listen here"
+  Spotify link, the release date and the cover. It can ping someone: set `DISCORD_MENTION`
+  to `everyone`, `here` or a Discord user ID.
 
 Turning on a channel for the first time doesn't send your whole history. Every release
 already in the database is marked as sent, except the most recently found ones, which
