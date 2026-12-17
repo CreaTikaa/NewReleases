@@ -531,7 +531,7 @@ function releaseRowEl(rel) {
       </label>
     </div>
     <span class="date${timing === 'undated' ? ' date-unknown' : ''}"${dateTitle ? ` title="${escapeHtml(dateTitle)}"` : ''}>${escapeHtml(dateStr)}</span>
-    ${safeUrl(rel.canonical_url) ? `<a class="listen" href="${escapeHtml(safeUrl(rel.canonical_url))}" target="_blank" rel="noopener">Listen ↗</a>` : '<span></span>'}
+    <a class="listen" href="/api/releases/${rel.id}/listen" target="_blank" rel="noopener" title="Open in Spotify">Listen ↗</a>
   `;
   return li;
 }
@@ -922,17 +922,11 @@ async function startPreview(release) {
   art.onerror = () => { art.onerror = null; art.src = letterArtUrl(release.display_title); };
   art.src = safeUrl(release.image_url) || letterArtUrl(release.display_title);
 
-  // "Open" links to the canonical store page when we have one; otherwise hide it.
+  // "Open" goes to Spotify, like the feed's "Listen" link.
   const fullLink = $('#player-full');
-  const openUrl = safeUrl(release.canonical_url);
-  if (openUrl) {
-    fullLink.href = safeUrl(openUrl);
-    fullLink.title = `Open: ${openUrl}`;
-    fullLink.style.display = '';
-  } else {
-    fullLink.removeAttribute('href');
-    fullLink.style.display = 'none';
-  }
+  fullLink.href = safeUrl(new URL(`/api/releases/${release.id}/listen`, location.href).href);
+  fullLink.title = 'Open in Spotify';
+  fullLink.style.display = '';
 
   if ('mediaSession' in navigator) {
     try {

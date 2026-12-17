@@ -70,6 +70,7 @@ export interface ReleaseRow {
   preview_url: string | null;
   listen_later_at: string | null;
   listened_at: string | null;
+  spotify_url: string | null;
 }
 
 export interface EvidenceRow {
