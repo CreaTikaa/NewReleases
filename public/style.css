@@ -15,7 +15,37 @@
   --border-strong: #383c44;
   --danger: #ff7a70;
   --warn: #e8c268;
+  /* Status and source colours, used as text. Light themes swap in darker ones
+     (below) so they stay readable on a pale card. */
+  --ok: #4ade80;
+  --info: #93c5fd;
+  --pill-mb: #c4b5fd;
+  --pill-sp: #6ee7b7;
+  --pill-it: #fcd34d;
+  --pill-dz: #f472b6;
+  --pill-bc: #93c5fd;
+  --pill-lb: #fda4af;
+  --shadow: rgba(0, 0, 0, 0.5);
+  --backdrop: rgba(2, 4, 8, 0.66);
   --sidebar-w: 300px;
+  color-scheme: dark;
+}
+
+/* Set by themes.js for the light palettes. */
+:root[data-theme-mode="light"] {
+  --danger: #a51f15;
+  --warn: #7a4f00;
+  --ok: #11652f;
+  --info: #1a55ab;
+  --pill-mb: #5f37ad;
+  --pill-sp: #0e6342;
+  --pill-it: #7a4f00;
+  --pill-dz: #a01f55;
+  --pill-bc: #1a55ab;
+  --pill-lb: #a01f3f;
+  --shadow: rgba(30, 30, 40, 0.14);
+  --backdrop: rgba(30, 32, 40, 0.38);
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -227,9 +257,9 @@ button {
   cursor: help;
   line-height: 1;
 }
-.vbadge.ok   { color: #4ade80; background: rgba(74, 222, 128, 0.12); }
-.vbadge.warn { color: var(--warn); background: rgba(252, 211, 77, 0.14); }
-.vbadge.bad  { color: var(--danger); background: rgba(248, 113, 113, 0.16); }
+.vbadge.ok   { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.vbadge.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.vbadge.bad  { color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); }
 .all-row {
   font-weight: 600;
   margin-bottom: 6px;
@@ -245,7 +275,7 @@ button {
   transition: opacity 0.15s;
 }
 .artist-row:hover .remove-btn { opacity: 1; }
-.artist-row .remove-btn:hover { color: var(--danger); background: rgba(248, 113, 113, 0.08); }
+.artist-row .remove-btn:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
 .artist-row .artist-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -397,7 +427,7 @@ button {
   height: 56px;
   border-radius: 6px;
   object-fit: cover;
-  background: #0b0e13;
+  background: var(--bg-soft);
 }
 .release-row .art-placeholder {
   background: linear-gradient(135deg, var(--card-hover), var(--bg));
@@ -430,9 +460,9 @@ body.art-hidden .release-row .art-placeholder { display: none; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.release-row .conf.high { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
-.release-row .conf.mid  { background: rgba(252, 211, 77, 0.12); color: var(--warn); }
-.release-row .conf.low  { background: rgba(248, 113, 113, 0.10); color: var(--danger); }
+.release-row .conf.high { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
+.release-row .conf.mid  { background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); }
+.release-row .conf.low  { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
 
 .release-meta {
   min-width: 0;
@@ -504,7 +534,7 @@ body.art-hidden .release-row .art-placeholder { display: none; }
   gap: 14px;
   padding: 8px 18px;
   z-index: 50;
-  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 -8px 24px var(--shadow);
   transform: translateY(100%);
   transition: transform 0.22s ease-out;
 }
@@ -638,7 +668,7 @@ body.art-hidden .release-row .art-placeholder { display: none; }
   opacity: 0;
   transition: opacity 0.15s;
   pointer-events: none;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 1px 4px var(--shadow);
 }
 .player-bar:hover .player-bar-knob,
 .player-bar.scrubbing .player-bar-knob,
@@ -684,7 +714,7 @@ body.art-hidden .release-row .art-placeholder { display: none; }
   background: var(--accent);
   border-radius: 50%;
   border: 0;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 4px var(--shadow);
   transition: transform 0.12s;
 }
 .player-vol-range:hover::-webkit-slider-thumb { transform: scale(1.15); }
@@ -825,7 +855,7 @@ body.player-visible .app-shell { height: calc(100vh - 72px); }
   color: var(--text);
   max-width: 540px;
   width: calc(100% - 32px);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 24px 64px var(--shadow);
 }
 .modal.modal-wide { max-width: 720px; }
 .modal-tabs {
@@ -958,7 +988,7 @@ body.player-visible .app-shell { height: calc(100vh - 72px); }
   flex: 1;
 }
 .modal::backdrop {
-  background: rgba(2, 4, 8, 0.66);
+  background: var(--backdrop);
   backdrop-filter: blur(4px);
 }
 .modal-header {
@@ -1088,11 +1118,11 @@ body.player-visible .app-shell { height: calc(100vh - 72px); }
   border-radius: 99px;
   color: var(--muted);
 }
-.pill.mb { color: #c4b5fd; background: rgba(196, 181, 253, 0.10); }
-.pill.sp { color: #6ee7b7; background: rgba(110, 231, 183, 0.10); } /* Spotify keeps its brand green */
-.pill.it { color: #fcd34d; background: rgba(252, 211, 77, 0.10); }
-.pill.dz { color: #f472b6; background: rgba(244, 114, 182, 0.10); }
-.pill.bc { color: #93c5fd; background: rgba(147, 197, 253, 0.10); }
+.pill.mb { color: var(--pill-mb); background: color-mix(in srgb, var(--pill-mb) 12%, transparent); }
+.pill.sp { color: var(--pill-sp); background: color-mix(in srgb, var(--pill-sp) 12%, transparent); } /* Spotify keeps its brand green */
+.pill.it { color: var(--pill-it); background: color-mix(in srgb, var(--pill-it) 12%, transparent); }
+.pill.dz { color: var(--pill-dz); background: color-mix(in srgb, var(--pill-dz) 12%, transparent); }
+.pill.bc { color: var(--pill-bc); background: color-mix(in srgb, var(--pill-bc) 12%, transparent); }
 
 .hit > .name-meta { flex: 1; min-width: 0; }
 .hit > .name-meta .name {
@@ -1197,7 +1227,7 @@ body.art-hidden .release-row { grid-template-columns: 1fr auto auto auto; }
 .snooze-badge { font-size: 11px; flex: none; }
 
 /* Labels pill in search results */
-.pill.lb { color: #fda4af; background: rgba(253, 164, 175, 0.10); }
+.pill.lb { color: var(--pill-lb); background: color-mix(in srgb, var(--pill-lb) 12%, transparent); }
 
 /* Per-artist action chips under the feed title */
 .artist-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
