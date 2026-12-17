@@ -111,11 +111,13 @@ export async function searchAll(query: string, opts: { fast?: boolean } = {}): P
  *   and a search made two calls (search, then album covers for images), so it
  *   alone held every search for 3.5 s or more.
  * - No label search. It is a second MusicBrainz call, which has to wait 1.1 s
- *   after the artist call; the page fetches labels from /api/search/labels.
+ *   after the artist call; the page fetches labels from /api/search/more.
  * - Every source has FAST_SEARCH_BUDGET_MS to answer. One still pending is
  *   left out and named in `timed_out`, so a slow source never holds the rest.
- * MusicBrainz hits get images from Spotify (same lookup as the full search,
- * started as soon as the MusicBrainz hits arrive), then by name from Deezer.
+ *   MusicBrainz is the usual one (its 1.1 s gap makes back-to-back searches
+ *   queue): the page then gets its hits from /api/search/more, which reuses
+ *   the call already made instead of spending another one.
+ * MusicBrainz hits get images from Spotify, then by name from Deezer.
  */
 async function searchFast(query: string): Promise<ArtistSearchResult> {
   const deadline = Date.now() + FAST_SEARCH_BUDGET_MS;
@@ -129,20 +131,9 @@ async function searchFast(query: string): Promise<ArtistSearchResult> {
     }
   }
 
-  const mbWithImages = mb.searchArtists(query, 8).then(async (hits) => {
-    const mapped: ArtistSearchResult['musicbrainz'] = hits.map((h) => ({
-      id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation,
-    }));
-    // Images are optional: stop waiting for them a little before the deadline
-    // so the MusicBrainz hits themselves still make it into the answer.
-    await beforeDeadline(Promise.allSettled(mapped.map(async (h) => {
-      const sp = await spotify.searchArtists(h.name, 3);
-      const lower = h.name.toLowerCase();
-      const img = (sp.find((s) => s.name.toLowerCase() === lower) ?? sp[0])?.images?.[0]?.url;
-      if (img) h.image = img;
-    })), deadline - 100).catch(() => {});
-    return mapped;
-  });
+  // Images are optional: stop waiting for them a little before the deadline
+  // so the MusicBrainz hits themselves still make it into the answer.
+  const mbWithImages = mbArtistSearch(query).then((hits) => withSpotifyImages(hits, deadline - 100));
 
   const [musicbrainz, spHits, dzHits] = await Promise.all([
     settle('musicbrainz', mbWithImages, []),
@@ -169,10 +160,54 @@ async function searchFast(query: string): Promise<ArtistSearchResult> {
   return result;
 }
 
-/** Label search on its own, for Faster Search (which leaves labels out). */
-export async function searchLabels(query: string): Promise<ArtistSearchResult['labels']> {
-  const hits = await mb.searchLabels(query, 6);
-  return hits.map((h) => ({ id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation }));
+type MbHit = ArtistSearchResult['musicbrainz'][number];
+
+// MusicBrainz artist searches made by Faster Search, kept a few minutes so
+// /api/search/more can pick up a call that missed the deadline.
+const MB_SEARCH_TTL_MS = 5 * 60_000;
+const mbSearches = new Map<string, { at: number; hits: Promise<MbHit[]> }>();
+
+function mbArtistSearch(query: string): Promise<MbHit[]> {
+  const key = query.trim().toLowerCase();
+  const now = Date.now();
+  for (const [k, v] of mbSearches) if (now - v.at > MB_SEARCH_TTL_MS) mbSearches.delete(k);
+  const cached = mbSearches.get(key);
+  if (cached) return cached.hits;
+  const hits = mb.searchArtists(query, 8).then((list) => list.map((h) => ({
+    id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation,
+  })));
+  // A failed call is not kept: the next search tries again.
+  hits.catch(() => mbSearches.delete(key));
+  mbSearches.set(key, { at: now, hits });
+  return hits;
+}
+
+/** Copies of `hits` with Spotify artist images, looked up until `deadline`. */
+async function withSpotifyImages(hits: MbHit[], deadline: number): Promise<MbHit[]> {
+  const out = hits.map((h) => ({ ...h }));
+  await beforeDeadline(Promise.allSettled(out.map(async (h) => {
+    const sp = await spotify.searchArtists(h.name, 3);
+    const lower = h.name.toLowerCase();
+    const img = (sp.find((s) => s.name.toLowerCase() === lower) ?? sp[0])?.images?.[0]?.url;
+    if (img) h.image = img;
+  })), deadline).catch(() => {});
+  return out;
+}
+
+/**
+ * The parts Faster Search leaves for later: labels, and the MusicBrainz
+ * artists when they missed the deadline (`withArtists`).
+ */
+export async function searchMore(query: string, withArtists: boolean): Promise<Pick<ArtistSearchResult, 'labels'> & { musicbrainz?: MbHit[] }> {
+  const artists = withArtists
+    ? mbArtistSearch(query).then((hits) => withSpotifyImages(hits, Date.now() + 1500))
+    : undefined;
+  // Queued after the artist search, so MusicBrainz still gets one call at a time.
+  const labels = await mb.searchLabels(query, 6);
+  return {
+    labels: labels.map((h) => ({ id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation })),
+    ...(artists ? { musicbrainz: await artists } : {}),
+  };
 }
 
 /**

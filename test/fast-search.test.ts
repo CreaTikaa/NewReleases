@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import { useTempEnv } from './helpers.js';
 
 useTempEnv({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
-const { searchAll, searchLabels, FAST_SEARCH_BUDGET_MS } = await import('../src/artistResolver.js');
+const { searchAll, searchMore, FAST_SEARCH_BUDGET_MS } = await import('../src/artistResolver.js');
+const mbAdapter = await import('../src/adapters/musicbrainz.js');
 
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; });
 
 const calls: string[] = [];
 let mbDelayMs = 0;
+const mbSentAt: number[] = [];
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
 globalThis.fetch = (async (input: string | URL | Request) => {
@@ -23,6 +25,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
     return json({ data: [{ id: 7, name: 'Band', picture_medium: 'https://img/dz.jpg', link: 'https://www.deezer.com/artist/7' }] });
   }
   if (u.hostname === 'musicbrainz.org') {
+    mbSentAt.push(Date.now());
     if (mbDelayMs) await new Promise((r) => setTimeout(r, mbDelayMs));
     if (u.pathname.endsWith('/label')) return json({ labels: [{ id: 'l1', name: 'Band Records' }] });
     return json({ artists: [{ id: 'mb1', name: 'Band' }] });
@@ -44,24 +47,46 @@ test('Faster Search: no iTunes, no label search, labels marked as deferred', asy
   assert.equal(r.deezer[0].id, '7');
 });
 
-test('Faster Search: a source slower than the budget is left out and named', async () => {
-  mbDelayMs = FAST_SEARCH_BUDGET_MS + 500;
+test('Faster Search: a late MusicBrainz is left out, named, then served by searchMore from the same call', async () => {
+  mbDelayMs = FAST_SEARCH_BUDGET_MS + 300;
   try {
     const t0 = Date.now();
-    const r = await searchAll('Band', { fast: true });
+    const r = await searchAll('Slow Band', { fast: true });
     const took = Date.now() - t0;
     assert.ok(took < FAST_SEARCH_BUDGET_MS + 200, `took ${took} ms`);
     assert.deepEqual(r.timed_out, ['musicbrainz']);
     assert.deepEqual(r.musicbrainz, []);
     assert.equal(r.deezer.length, 1);
+
+    calls.length = 0;
+    const more = await searchMore('Slow Band', true);
+    assert.equal(calls.filter((c) => c.includes('musicbrainz.org/ws/2/artist')).length, 0, 'reuses the pending artist call');
+    assert.deepEqual(more.musicbrainz?.map((h) => h.id), ['mb1']);
+    assert.deepEqual(more.labels.map((l) => l.id), ['l1']);
   } finally {
     mbDelayMs = 0;
   }
 });
 
-test('searchLabels returns the label hits on their own', async () => {
-  const labels = await searchLabels('Band');
-  assert.deepEqual(labels.map((l) => l.id), ['l1']);
+test('searchMore without artists only searches labels', async () => {
+  calls.length = 0;
+  const more = await searchMore('Band', false);
+  assert.equal(more.musicbrainz, undefined);
+  assert.deepEqual(more.labels.map((l) => l.id), ['l1']);
+  assert.equal(calls.filter((c) => c.includes('musicbrainz.org/ws/2/artist')).length, 0);
+});
+
+test('MusicBrainz calls made at the same moment still go out 1.1 s apart', async () => {
+  await new Promise((r) => setTimeout(r, 1200));
+  mbSentAt.length = 0;
+  await Promise.all([
+    mbAdapter.searchArtists('a', 1),
+    mbAdapter.searchArtists('b', 1),
+    mbAdapter.searchLabels('c', 1),
+  ]);
+  assert.equal(mbSentAt.length, 3);
+  assert.ok(mbSentAt[1] - mbSentAt[0] >= 1050, `gap ${mbSentAt[1] - mbSentAt[0]} ms`);
+  assert.ok(mbSentAt[2] - mbSentAt[1] >= 1050, `gap ${mbSentAt[2] - mbSentAt[1]} ms`);
 });
 
 test('the full search still asks iTunes and MusicBrainz labels', async () => {

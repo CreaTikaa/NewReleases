@@ -1160,31 +1160,42 @@ $('#search-form').addEventListener('submit', async (e) => {
     const r = await api(`/search?q=${encodeURIComponent(q)}${fast ? '&fast=1' : ''}`);
     if (seq !== searchSeq) return;
     renderSearch(r);
-    if (r.labels_deferred) loadDeferredLabels(q, seq);
+    if (r.labels_deferred) loadDeferred(q, seq, r);
   } catch (err) {
     if (seq !== searchSeq) return;
     out.innerHTML = `<p class="muted" style="padding:8px">Search failed: ${escapeHtml(err.message)}</p>`;
   }
 });
 
-async function loadDeferredLabels(q, seq) {
-  let html;
+// Faster Search leaves labels, and MusicBrainz when it came too late, for a
+// second request so the other sources show first.
+async function loadDeferred(q, seq, first) {
+  const mbLate = (first.timed_out ?? []).includes('musicbrainz');
+  let r = null;
   try {
-    const r = await api(`/search/labels?q=${encodeURIComponent(q)}`);
-    html = renderSection('Labels', 'lb', r.labels ?? [], mbMeta);
-  } catch {
-    html = `
+    r = await api(`/search/more?q=${encodeURIComponent(q)}${mbLate ? '&musicbrainz=1' : ''}`);
+  } catch { /* shown as "search failed" below */ }
+  if (seq !== searchSeq) return;
+  const failed = (pill, label) => `
       <div class="search-section">
         <div class="search-section-head">
-          <span class="pill lb">Labels</span>
+          <span class="pill ${pill}">${label}</span>
           <span class="muted">search failed</span>
         </div>
       </div>`;
+  const fill = (id, html) => {
+    const box = $(id);
+    if (!box) return;
+    box.innerHTML = html;
+    bindFollowButtons(box);
+  };
+  if (mbLate) {
+    // Same fallback as the server: a Deezer hit with the same name lends its image.
+    const dzImg = new Map((first.deezer ?? []).filter((h) => h.image).map((h) => [h.name.toLowerCase(), h.image]));
+    const mbHits = (r?.musicbrainz ?? []).map((h) => (h.image ? h : { ...h, image: dzImg.get(h.name.toLowerCase()) }));
+    fill('#search-mb', r?.musicbrainz ? renderSection('MusicBrainz', 'mb', mbHits, mbMeta) : failed('mb', 'MusicBrainz'));
   }
-  const box = $('#search-labels');
-  if (seq !== searchSeq || !box) return;
-  box.innerHTML = html;
-  bindFollowButtons(box);
+  fill('#search-labels', r ? renderSection('Labels', 'lb', r.labels ?? [], mbMeta) : failed('lb', 'Labels'));
 }
 
 function renderSearch(r) {
@@ -1201,23 +1212,26 @@ function renderSearch(r) {
     out.innerHTML = '<p class="muted" style="padding:8px">No matches on any source.</p>';
     return;
   }
-  const late = (r.timed_out ?? []).map((s) => ({ musicbrainz: 'MusicBrainz', spotify: 'Spotify', deezer: 'Deezer' }[s] ?? s));
+  const mbLate = deferred && (r.timed_out ?? []).includes('musicbrainz');
+  const late = (r.timed_out ?? []).filter((x) => x !== 'musicbrainz')
+    .map((x) => ({ spotify: 'Spotify', deezer: 'Deezer' }[x] ?? x));
+  const pending = (pill, label) => `
+      <div class="search-section">
+        <div class="search-section-head">
+          <span class="pill ${pill}">${label}</span>
+          <span class="muted">searching…</span>
+        </div>
+      </div>`;
   // Faster Search never asks iTunes, so it has no iTunes section at all.
   out.innerHTML = `
     <p class="search-hint muted">Each row is a separate artist on that platform; they aren't necessarily the same person. Pick the exact one you want.</p>
     ${late.length ? `<p class="search-hint muted">Faster Search: ${escapeHtml(late.join(', '))} did not answer in time. Search again, or untick Faster Search.</p>` : ''}
     ${renderSection('Spotify', 'sp', sp, spotifyMeta)}
     ${renderSection('Deezer', 'dz', dz, deezerMeta)}
-    ${renderSection('MusicBrainz', 'mb', mb, mbMeta)}
+    <div id="search-mb">${mbLate ? pending('mb', 'MusicBrainz') : renderSection('MusicBrainz', 'mb', mb, mbMeta)}</div>
     ${deferred ? '' : renderSection('iTunes', 'it', it, itunesMeta)}
     ${renderSection('Bandcamp', 'bc', bc, bandcampMeta)}
-    <div id="search-labels">${deferred ? `
-      <div class="search-section">
-        <div class="search-section-head">
-          <span class="pill lb">Labels</span>
-          <span class="muted">searching…</span>
-        </div>
-      </div>` : renderSection('Labels', 'lb', lb, mbMeta)}</div>
+    <div id="search-labels">${deferred ? pending('lb', 'Labels') : renderSection('Labels', 'lb', lb, mbMeta)}</div>
   `;
   bindFollowButtons(out);
 }

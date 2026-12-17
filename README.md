@@ -75,8 +75,9 @@ are polled half as often, and after 36 months a quarter as often.
 
 Those limits also slow down the artist search: a name search takes about 4 seconds,
 most of it waiting for iTunes. Tick **Faster Search** under the search box for an answer
-in about 1 second. It leaves iTunes out, loads labels just after the artists, and drops
-any source that hasn't answered within 1.2 seconds. The page remembers the choice.
+in about 1 second. It leaves iTunes out and shows what Spotify, Deezer and MusicBrainz
+return within 1.2 seconds. Labels, and MusicBrainz when it is late, appear a moment later.
+The page remembers the choice.
 
 ## How releases are scored
 
