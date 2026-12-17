@@ -1,4 +1,8 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import {
+  BACKGROUND_MAX_BYTES, BACKGROUND_MIME_TYPES, backgroundFile, backgroundMime, getBackground,
+  removeBackgroundImage, saveBackgroundImage, setBackgroundLook,
+} from '../background.js';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { config } from '../config.js';
@@ -59,6 +63,52 @@ api.post('/settings', (req, res) => {
   }
   writeEnv(updates);
   res.json({ ok: true, restart_required: true, updated: Object.keys(updates) });
+});
+
+// --- Background picture (Settings > Background) --------------------------------
+// GET: the picture's URL (or null) and its look. PUT {blur, zoom, dim} changes
+// the look; POST with an image body (PNG, JPEG, GIF, WebP, up to 10 MB) sets the
+// picture; DELETE removes it. Applies at once, no restart.
+const rawBackground = express.raw({ type: BACKGROUND_MIME_TYPES, limit: BACKGROUND_MAX_BYTES });
+
+api.get('/background', (_req, res) => res.json(getBackground()));
+
+api.put('/background', (req, res) => {
+  const parsed = z.object({
+    blur: z.number().optional(), zoom: z.number().optional(), dim: z.number().optional(),
+  }).safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: 'blur, zoom and dim must be numbers' });
+  res.json(setBackgroundLook(parsed.data));
+});
+
+api.post('/background', (req, res, next) => {
+  rawBackground(req, res, (err?: unknown) => {
+    if (!err) return next();
+    const status = (err as { status?: number }).status ?? 400;
+    res.status(status).json({ error: status === 413 ? 'Image is larger than 10 MB' : 'Bad upload' });
+  });
+}, (req, res) => {
+  if (!Buffer.isBuffer(req.body)) return res.status(400).json({ error: 'Send a PNG, JPEG, GIF or WebP image' });
+  try {
+    res.json(saveBackgroundImage(req.body));
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+api.delete('/background', (_req, res) => {
+  removeBackgroundImage();
+  res.json(getBackground());
+});
+
+api.get('/background/image', (_req, res) => {
+  const f = backgroundFile();
+  if (!f) return res.status(404).end();
+  res.setHeader('Content-Type', backgroundMime(f.ext));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'");
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.sendFile(f.file);
 });
 
 // --- Backup / Import ---

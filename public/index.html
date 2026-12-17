@@ -13,6 +13,8 @@
   <link rel="stylesheet" href="/style.css?v=33" />
 </head>
 <body>
+  <!-- Background picture (Settings > Background); hidden when none is set. -->
+  <div id="app-bg" class="bg-frame" aria-hidden="true"><div class="bg-layer"></div></div>
   <div class="app-shell">
     <aside class="sidebar">
       <div class="sidebar-header">
@@ -170,6 +172,31 @@
       <button type="button" id="close-settings" class="icon-btn" aria-label="Close">×</button>
     </div>
     <div class="modal-body">
+      <section class="bg-settings" aria-labelledby="bg-title">
+        <h3 id="bg-title">Background</h3>
+        <div class="bg-preview bg-frame" id="bg-preview">
+          <div class="bg-layer"></div>
+          <div class="bg-sample">
+            <span class="bg-sample-art"></span>
+            <span class="bg-sample-text"><b>Song title</b><br /><span class="muted">Artist</span></span>
+            <span class="bg-sample-listen">Listen ↗</span>
+          </div>
+        </div>
+        <div class="bg-controls">
+          <label class="file-btn bg-btn">Upload image or GIF…
+            <input type="file" id="bg-file" accept="image/png,image/jpeg,image/gif,image/webp" />
+          </label>
+          <button type="button" id="bg-remove" class="bg-btn">Remove</button>
+          <span class="muted small">PNG, JPEG, GIF or WebP, up to 10 MB.</span>
+        </div>
+        <label class="bg-slider"><span>Blur</span><input type="range" id="bg-blur" min="0" max="40" step="1" /><output id="bg-blur-v"></output></label>
+        <label class="bg-slider"><span>Zoom</span><input type="range" id="bg-zoom" min="100" max="200" step="1" /><output id="bg-zoom-v"></output></label>
+        <label class="bg-slider"><span>Dim</span><input type="range" id="bg-dim" min="0" max="80" step="1" /><output id="bg-dim-v"></output></label>
+        <div class="bg-save-row">
+          <span class="muted small" id="bg-msg"></span>
+          <button type="button" id="bg-save" class="primary">Apply</button>
+        </div>
+      </section>
       <p class="muted small">These values write to your <code>.env</code> file. Changes take effect after restarting the dev server.</p>
       <form id="settings-form"></form>
     </div>
