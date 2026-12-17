@@ -128,7 +128,12 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
 }
 
 export async function runAllOnce(): Promise<void> {
-  const artists = db.prepare(`SELECT * FROM artists WHERE status = 'active'`).all() as ArtistRow[];
+  // Artists never synced yet (just added) first, so they don't wait behind
+  // the whole list.
+  const artists = db.prepare(`
+    SELECT * FROM artists WHERE status = 'active'
+    ORDER BY (notify_baseline_at IS NULL) DESC, id
+  `).all() as ArtistRow[];
   for (const artist of artists) {
     const mult = cadenceMultiplier(artist.id);
     for (const name of Object.keys(adapters)) {
