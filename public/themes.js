@@ -96,7 +96,27 @@
   { id: 'twilight', name: 'Twilight', desc: 'lighter blue-grey, palenight accent',
     c: { bg: '#151821', bg2: '#191d28', panel: '#1e2330', panel2: '#262c3b', border: '#333a4c', border3: '#475064', faint: '#6d7791', muted: '#a2abc2', text: '#e7eaf3', accent: '#82aaff' } },
   { id: 'neonblue', name: 'Neon blue', desc: 'true black, electric signal blue',
-    c: { bg: '#070809', bg2: '#0a0c0e', panel: '#0e1114', panel2: '#14181c', border: '#1f252b', border3: '#2f3841', faint: '#4d5d6b', muted: '#8c9dab', text: '#eaf1f6', accent: '#00a8ff' } },];
+    c: { bg: '#070809', bg2: '#0a0c0e', panel: '#0e1114', panel2: '#14181c', border: '#1f252b', border3: '#2f3841', faint: '#4d5d6b', muted: '#8c9dab', text: '#eaf1f6', accent: '#00a8ff' } },
+    // Light palettes: `light: true` switches the status and source colours to
+    // darker ones (style.css, data-theme-mode). Every pair used as text clears
+    // WCAG 4.5:1.
+    { id: 'daylight', name: 'Daylight', desc: 'plain white cards, clear blue', light: true,
+      c: { bg: '#f6f7f9', bg2: '#eef0f3', panel: '#ffffff', panel2: '#f2f4f7', border: '#e1e4e9', border3: '#c3c8d1', faint: '#6b7180', muted: '#4a5160', text: '#14171f', accent: '#1f62d1' } },
+    { id: 'ivory', name: 'Ivory', desc: 'soft cream, burnt orange accent', light: true,
+      c: { bg: '#fbf8f1', bg2: '#f4efe3', panel: '#fffdf8', panel2: '#f6f1e6', border: '#e6dfcf', border3: '#cdc2aa', faint: '#7a6f5c', muted: '#574e40', text: '#2b2620', accent: '#a54b14' } },
+    { id: 'sand', name: 'Sand', desc: 'warm sand, ochre accent', light: true,
+      c: { bg: '#f5eee1', bg2: '#ece2cf', panel: '#fbf7ee', panel2: '#f0e8d8', border: '#ddd0b8', border3: '#c3b294', faint: '#77674e', muted: '#5a4c3a', text: '#2e261c', accent: '#80520f' } },
+    { id: 'linen', name: 'Linen', desc: 'off-white linen, deep teal accent', light: true,
+      c: { bg: '#f7f3ee', bg2: '#efe8df', panel: '#fdfbf8', panel2: '#f3ede5', border: '#e2d8cc', border3: '#c9bba9', faint: '#766a5d', muted: '#574d43', text: '#2a2420', accent: '#0f6e66' } },
+    { id: 'lagoon', name: 'Lagoon', desc: 'pale cyan water, petrol blue', light: true,
+      c: { bg: '#eef9fb', bg2: '#e0f2f6', panel: '#fbfeff', panel2: '#e8f5f8', border: '#c8e4ec', border3: '#9bcbd8', faint: '#4c727c', muted: '#355a63', text: '#0f2a31', accent: '#0b6b85' } },
+    { id: 'meadow', name: 'Meadow', desc: 'pale green, leaf green accent', light: true,
+      c: { bg: '#f0f7f0', bg2: '#e2efe2', panel: '#fbfefb', panel2: '#e9f3e9', border: '#cde1cd', border3: '#a3c7a4', faint: '#527554', muted: '#3c5b3e', text: '#142a16', accent: '#2a6f2d' } },
+    { id: 'rosewater', name: 'Rosewater', desc: 'pale pink, brick red accent', light: true,
+      c: { bg: '#fdf3f3', bg2: '#f8e5e5', panel: '#fffbfb', panel2: '#f8eaea', border: '#eed2d2', border3: '#d9a9a9', faint: '#855757', muted: '#663f3f', text: '#301818', accent: '#b0302a' } },
+    { id: 'cafe', name: 'Cafe', desc: 'light coffee, warm brown accent', light: true,
+      c: { bg: '#f3ece5', bg2: '#e9ded3', panel: '#faf6f2', panel2: '#efe5dc', border: '#dbcbbd', border3: '#c0a893', faint: '#755e4c', muted: '#5a4738', text: '#2d2119', accent: '#83552a' } },
+  ];
 
   const hex = (c) => c.match(/\w\w/g).map((x) => parseInt(x, 16));
   const toHex = (rgb) => '#' + rgb.map((v) =>
@@ -144,6 +164,12 @@
     r.setProperty('--accent-soft', rgba(c.accent, 0.14));
     r.setProperty('--border', c.border);
     r.setProperty('--border-strong', c.border3);
+    // Light palettes get darker status colours and light form controls (style.css).
+    if (theme.light) document.documentElement.dataset.themeMode = 'light';
+    else delete document.documentElement.dataset.themeMode;
+    // The browser's own bar (phones, installed app) follows the page.
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', c.bg);
   }
 
   const saved = localStorage.getItem('nr-theme');
@@ -169,7 +195,14 @@
 
     const currentId = localStorage.getItem('nr-theme') || 'graphite';
     const ORDER = ['bg', 'bg2', 'panel', 'panel2', 'border', 'border3', 'faint', 'muted', 'text', 'accent'];
-    THEMES.forEach((theme) => {
+    THEMES.forEach((theme, i) => {
+      if (theme.light && !THEMES[i - 1]?.light) {
+        const h = document.createElement('h3');
+        h.className = 'muted small';
+        h.style.cssText = 'margin:14px 0 6px; font-weight:600; text-transform:uppercase; letter-spacing:0.05em;';
+        h.textContent = 'Light';
+        body.appendChild(h);
+      }
       const row = document.createElement('div');
       row.style.cssText = 'display:flex; align-items:center; gap:12px; cursor:pointer; padding:8px 10px; border:1px solid var(--border); border-radius:8px; margin-bottom:6px;';
       if (theme.id === currentId) row.style.borderColor = 'var(--accent)';
