@@ -137,6 +137,8 @@ up in the app.
   messages are printed to the console.
 - **Discord:** set `DISCORD_WEBHOOK_URL`. Messages are spaced about two seconds apart to
   stay under Discord's rate limit.
+  Each message reads "New release from Artist: Title" with a "Listen here" Spotify link,
+  and can ping someone: set `DISCORD_MENTION` to `everyone`, `here` or a Discord user ID.
 
 Turning on a channel for the first time doesn't send your whole history. Every release
 already in the database is marked as sent, except the most recently found ones, which
@@ -166,6 +168,7 @@ All settings live in `.env`. Most of them can also be changed in the app under
 | `NOTIFY_EMAIL` | | Where email alerts go |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | port `587` | Outgoing mail server. Port 465 uses TLS from the start |
 | `DISCORD_WEBHOOK_URL` | | Discord channel webhook |
+| `DISCORD_MENTION` | | Who each Discord alert pings: `everyone`, `here`, or a Discord user ID. Empty: no ping |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | | Enables Spotify |
 | `SPOTIFY_MARKET` | `US` | Two-letter country code for Spotify's catalogue |
 | `LASTFM_API_KEY` | | Enables the Last.fm import |
