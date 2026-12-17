@@ -1387,17 +1387,22 @@ body.art-hidden .release-row { grid-template-columns: 1fr auto auto auto; }
   .release-row,
   body.art-hidden .release-row {
     grid-template-columns: 48px auto 1fr auto;
+    /* The later button and the "Listened" box get a line of their own: next
+       to the date and the Listen link they wrapped onto two lines. */
     grid-template-areas:
       "art meta meta meta"
-      "art later date listen";
+      "art date date listen"
+      "art later later later";
     gap: 6px 10px;
   }
   body.art-hidden .release-row {
     grid-template-columns: auto 1fr auto;
     grid-template-areas:
       "meta meta meta"
-      "later date listen";
+      "date date listen"
+      "later later later";
   }
+  .release-row .row-actions { flex-wrap: nowrap; }
   .release-row .art, .release-row .art-placeholder { grid-area: art; align-self: start; }
   .release-row .release-meta { grid-area: meta; }
   .release-row .row-actions { grid-area: later; justify-self: start; }
