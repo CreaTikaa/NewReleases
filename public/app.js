@@ -2005,6 +2005,56 @@ async function handleShareTarget() {
   $('#search-form').dispatchEvent(new Event('submit', { cancelable: true }));
 }
 
+// ---- Resizable sidebar ----
+// Drag the handle on the sidebar's right edge, or focus it and use the arrow
+// keys (Shift = bigger steps, Home/End = narrowest/widest). Double-click puts
+// it back to the default. The width is remembered in this browser.
+{
+  const SIDEBAR_MIN = 220, SIDEBAR_MAX = 480, SIDEBAR_DEFAULT = 300;
+  const handle = $('#sidebar-resizer');
+  const sidebar = $('.sidebar');
+  const clampW = (w) => Math.round(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, w)));
+  const setWidth = (w, save) => {
+    const width = clampW(w);
+    document.documentElement.style.setProperty('--sidebar-w', `${width}px`);
+    handle.setAttribute('aria-valuenow', String(width));
+    if (save) localStorage.setItem('sidebarW', String(width));
+  };
+  const saved = Number(localStorage.getItem('sidebarW'));
+  setWidth(Number.isFinite(saved) && saved > 0 ? saved : SIDEBAR_DEFAULT, false);
+
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add('sidebar-resizing');
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    setWidth(e.clientX - sidebar.getBoundingClientRect().left, false);
+  });
+  const endDrag = (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    handle.releasePointerCapture(e.pointerId);
+    document.body.classList.remove('sidebar-resizing');
+    setWidth(sidebar.getBoundingClientRect().width, true);
+  };
+  handle.addEventListener('pointerup', endDrag);
+  handle.addEventListener('pointercancel', endDrag);
+  handle.addEventListener('dblclick', () => {
+    setWidth(SIDEBAR_DEFAULT, false);
+    localStorage.removeItem('sidebarW');
+  });
+  handle.addEventListener('keydown', (e) => {
+    const now = sidebar.getBoundingClientRect().width;
+    const step = e.shiftKey ? 48 : 16;
+    const next = { ArrowLeft: now - step, ArrowRight: now + step, Home: SIDEBAR_MIN, End: SIDEBAR_MAX }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    setWidth(next, true);
+  });
+}
+
 // ---- Boot ----
 (async function init() {
   await refreshStatus();
