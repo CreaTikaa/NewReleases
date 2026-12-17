@@ -1140,18 +1140,52 @@ dialog.addEventListener('click', (e) => {
   if (e.target === dialog) dialog.close();
 });
 
+// Faster Search: remembered in this browser, like the other display options.
+const fastSearchBox = $('#fast-search');
+fastSearchBox.checked = localStorage.getItem('fastSearch') === '1';
+fastSearchBox.addEventListener('change', () => {
+  localStorage.setItem('fastSearch', fastSearchBox.checked ? '1' : '0');
+});
+
+// Each search gets a number so a late answer to an older search is dropped.
+let searchSeq = 0;
 $('#search-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const q = new FormData(e.currentTarget).get('q');
+  const fast = fastSearchBox.checked;
+  const seq = ++searchSeq;
   const out = $('#search-results');
   out.innerHTML = '<p class="muted" style="padding:8px">Searching…</p>';
   try {
-    const r = await api(`/search?q=${encodeURIComponent(q)}`);
+    const r = await api(`/search?q=${encodeURIComponent(q)}${fast ? '&fast=1' : ''}`);
+    if (seq !== searchSeq) return;
     renderSearch(r);
+    if (r.labels_deferred) loadDeferredLabels(q, seq);
   } catch (err) {
+    if (seq !== searchSeq) return;
     out.innerHTML = `<p class="muted" style="padding:8px">Search failed: ${escapeHtml(err.message)}</p>`;
   }
 });
+
+async function loadDeferredLabels(q, seq) {
+  let html;
+  try {
+    const r = await api(`/search/labels?q=${encodeURIComponent(q)}`);
+    html = renderSection('Labels', 'lb', r.labels ?? [], mbMeta);
+  } catch {
+    html = `
+      <div class="search-section">
+        <div class="search-section-head">
+          <span class="pill lb">Labels</span>
+          <span class="muted">search failed</span>
+        </div>
+      </div>`;
+  }
+  const box = $('#search-labels');
+  if (seq !== searchSeq || !box) return;
+  box.innerHTML = html;
+  bindFollowButtons(box);
+}
 
 function renderSearch(r) {
   const out = $('#search-results');
@@ -1161,21 +1195,35 @@ function renderSearch(r) {
   const dz = r.deezer ?? [];
   const bc = r.bandcamp ?? [];
   const lb = r.labels ?? [];
+  const deferred = !!r.labels_deferred;
   const total = sp.length + mb.length + it.length + dz.length + bc.length + lb.length;
-  if (!total) {
+  if (!total && !deferred) {
     out.innerHTML = '<p class="muted" style="padding:8px">No matches on any source.</p>';
     return;
   }
+  const late = (r.timed_out ?? []).map((s) => ({ musicbrainz: 'MusicBrainz', spotify: 'Spotify', deezer: 'Deezer' }[s] ?? s));
+  // Faster Search never asks iTunes, so it has no iTunes section at all.
   out.innerHTML = `
     <p class="search-hint muted">Each row is a separate artist on that platform; they aren't necessarily the same person. Pick the exact one you want.</p>
+    ${late.length ? `<p class="search-hint muted">Faster Search: ${escapeHtml(late.join(', '))} did not answer in time. Search again, or untick Faster Search.</p>` : ''}
     ${renderSection('Spotify', 'sp', sp, spotifyMeta)}
     ${renderSection('Deezer', 'dz', dz, deezerMeta)}
     ${renderSection('MusicBrainz', 'mb', mb, mbMeta)}
-    ${renderSection('iTunes', 'it', it, itunesMeta)}
+    ${deferred ? '' : renderSection('iTunes', 'it', it, itunesMeta)}
     ${renderSection('Bandcamp', 'bc', bc, bandcampMeta)}
-    ${renderSection('Labels', 'lb', lb, mbMeta)}
+    <div id="search-labels">${deferred ? `
+      <div class="search-section">
+        <div class="search-section-head">
+          <span class="pill lb">Labels</span>
+          <span class="muted">searching…</span>
+        </div>
+      </div>` : renderSection('Labels', 'lb', lb, mbMeta)}</div>
   `;
-  out.querySelectorAll('[data-add]').forEach((b) => {
+  bindFollowButtons(out);
+}
+
+function bindFollowButtons(root) {
+  root.querySelectorAll('[data-add]').forEach((b) => {
     b.addEventListener('click', () => {
       addArtist({
         platform: b.dataset.platform,

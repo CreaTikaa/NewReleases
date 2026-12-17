@@ -16,6 +16,24 @@ export interface ArtistSearchResult {
   deezer: { id: string; name: string; image?: string; url?: string; nb_album?: number; nb_fan?: number }[];
   bandcamp: { subdomain: string; name: string; image?: string; url: string }[];
   labels: { id: string; name: string; country?: string; disambiguation?: string }[];
+  /** Faster Search: labels were not searched; ask /api/search/labels for them. */
+  labels_deferred?: boolean;
+  /** Faster Search: sources that had not answered within the time budget. */
+  timed_out?: string[];
+}
+
+/** Faster Search answers within this budget; a source still pending is left out. */
+export const FAST_SEARCH_BUDGET_MS = 1200;
+
+class DeadlineError extends Error {}
+
+/** Settle `p`, or reject with DeadlineError once Date.now() reaches `deadline`. */
+function beforeDeadline<T>(p: Promise<T>, deadline: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DeadlineError('deadline')), Math.max(0, deadline - Date.now()));
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 export interface ParsedLookup {
@@ -44,7 +62,7 @@ export function parseDirectLookup(input: string): ParsedLookup | null {
   return null;
 }
 
-export async function searchAll(query: string): Promise<ArtistSearchResult> {
+export async function searchAll(query: string, opts: { fast?: boolean } = {}): Promise<ArtistSearchResult> {
   // If the query is a recognizable platform URL/URI, do a direct lookup instead
   // of a fuzzy name search. That covers indie artists who don't surface in
   // Spotify Search but are reachable by their profile URL.
@@ -54,6 +72,7 @@ export async function searchAll(query: string): Promise<ArtistSearchResult> {
     await enrichWithImages(r);
     return r;
   }
+  if (opts.fast) return searchFast(query);
 
   const [mbHits, spHits, itHits, dzHits, lbHits] = await Promise.allSettled([
     mb.searchArtists(query, 8),
@@ -84,6 +103,76 @@ export async function searchAll(query: string): Promise<ArtistSearchResult> {
   };
   await enrichWithImages(result);
   return result;
+}
+
+/**
+ * Faster Search: the same name search without its slow parts.
+ * - No iTunes. The adapter keeps 3.5 s between calls (Apple's ~20 calls/min),
+ *   and a search made two calls (search, then album covers for images), so it
+ *   alone held every search for 3.5 s or more.
+ * - No label search. It is a second MusicBrainz call, which has to wait 1.1 s
+ *   after the artist call; the page fetches labels from /api/search/labels.
+ * - Every source has FAST_SEARCH_BUDGET_MS to answer. One still pending is
+ *   left out and named in `timed_out`, so a slow source never holds the rest.
+ * MusicBrainz hits get images from Spotify (same lookup as the full search,
+ * started as soon as the MusicBrainz hits arrive), then by name from Deezer.
+ */
+async function searchFast(query: string): Promise<ArtistSearchResult> {
+  const deadline = Date.now() + FAST_SEARCH_BUDGET_MS;
+  const timedOut: string[] = [];
+  async function settle<T>(source: string, p: Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await beforeDeadline(p, deadline);
+    } catch (err) {
+      if (err instanceof DeadlineError) timedOut.push(source);
+      return fallback;
+    }
+  }
+
+  const mbWithImages = mb.searchArtists(query, 8).then(async (hits) => {
+    const mapped: ArtistSearchResult['musicbrainz'] = hits.map((h) => ({
+      id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation,
+    }));
+    // Images are optional: stop waiting for them a little before the deadline
+    // so the MusicBrainz hits themselves still make it into the answer.
+    await beforeDeadline(Promise.allSettled(mapped.map(async (h) => {
+      const sp = await spotify.searchArtists(h.name, 3);
+      const lower = h.name.toLowerCase();
+      const img = (sp.find((s) => s.name.toLowerCase() === lower) ?? sp[0])?.images?.[0]?.url;
+      if (img) h.image = img;
+    })), deadline - 100).catch(() => {});
+    return mapped;
+  });
+
+  const [musicbrainz, spHits, dzHits] = await Promise.all([
+    settle('musicbrainz', mbWithImages, []),
+    settle('spotify', spotify.searchArtists(query, 8), []),
+    settle('deezer', deezer.searchArtists(query, 8), []),
+  ]);
+
+  const result: ArtistSearchResult = {
+    query,
+    musicbrainz,
+    spotify: spHits.map((h) => ({ id: h.id, name: h.name, image: h.images?.[0]?.url, url: h.external_urls?.spotify, popularity: h.popularity })),
+    itunes: [],
+    deezer: dzHits.map((h) => ({ id: String(h.id), name: h.name, image: h.picture_medium ?? h.picture_big, url: h.link, nb_album: h.nb_album, nb_fan: h.nb_fan })),
+    bandcamp: [],
+    labels: [],
+    labels_deferred: true,
+    timed_out: timedOut,
+  };
+  const dzByName = new Map<string, string>();
+  for (const h of result.deezer) if (h.image) dzByName.set(h.name.toLowerCase(), h.image);
+  for (const h of result.musicbrainz) {
+    if (!h.image) h.image = dzByName.get(h.name.toLowerCase());
+  }
+  return result;
+}
+
+/** Label search on its own, for Faster Search (which leaves labels out). */
+export async function searchLabels(query: string): Promise<ArtistSearchResult['labels']> {
+  const hits = await mb.searchLabels(query, 6);
+  return hits.map((h) => ({ id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation }));
 }
 
 /**
