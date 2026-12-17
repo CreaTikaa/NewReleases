@@ -308,6 +308,28 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .vbadge.ok   { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
 .vbadge.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .vbadge.bad  { color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); }
+/* Spotify link after an artist's name, or a prompt to link one. */
+.sp-artist-link {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: #1db954;
+  font-size: 13px;
+  opacity: 0.85;
+  text-decoration: none;
+}
+.sp-artist-link:hover { opacity: 1; }
+.sp-missing {
+  flex: 0 0 auto;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sp-missing:hover { border-color: var(--accent-dim); color: var(--text); }
+:root[data-theme-mode="light"] .sp-artist-link { color: #128a3e; }
 .all-row {
   font-weight: 600;
   margin-bottom: 6px;
