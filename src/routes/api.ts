@@ -4,6 +4,7 @@ import { db } from '../db.js';
 import { config } from '../config.js';
 import { searchAll, searchMore, upsertArtist } from '../artistResolver.js';
 import { resolveSpotifyUrl, linkArtistToSpotify, parseSpotifyArtistId } from '../spotifyLinks.js';
+import { refreshArtistImage } from '../artistImages.js';
 import type { ReleaseRow } from '../types.js';
 import { runAllOnce, runArtistOnce, adapterHealthReport } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
@@ -849,6 +850,7 @@ api.post('/artists/:id/spotify', async (req, res) => {
   if (!sp) return res.status(404).json({ error: 'Spotify has no artist with that ID' });
   try {
     await linkArtistToSpotify(id, spotifyId);
+    await refreshArtistImage(id).catch(() => false); // Spotify's picture replaces Deezer's
     res.json({ ok: true, spotify_id: spotifyId, spotify_name: sp.name });
   } catch (err) {
     const msg = (err as Error).message;
