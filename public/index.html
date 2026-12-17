@@ -32,6 +32,10 @@
       </div>
 
       <nav class="artist-nav" id="artist-nav">
+        <button class="artist-row all-row recent-row" id="recent-row" title="Out recently and not ticked as listened">
+          <span class="artist-name">Recent releases</span>
+          <span class="artist-count" id="recent-count">0</span>
+        </button>
         <button class="artist-row all-row" data-artist-id="">
           <span class="artist-name">All artists</span>
           <span class="artist-count" id="all-count">0</span>
@@ -70,6 +74,9 @@
           <button class="chip" data-chip="new">New (30 d)</button>
           <button class="chip" data-chip="later">Listen later</button>
           <button class="chip" data-chip="high">High confidence</button>
+          <button class="chip range-chip hidden" data-range="90">Last 90 days</button>
+          <button class="chip range-chip hidden" data-range="30">Last 30 days</button>
+          <button class="chip range-chip hidden" data-range="3">Last 3 days</button>
           <span class="chip-divider"></span>
           <button class="chip toggle-chip" id="chip-remixes" title="When active, releases with 'remix' or 'mixed' in the title are shown">Show remixes</button>
           <button class="chip toggle-chip" id="chip-previews" title="When active, only releases with a playable 30-second preview are shown (announced tracks never have audio yet, so they drop out too)">Previews only</button>
