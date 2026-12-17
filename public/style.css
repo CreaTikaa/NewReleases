@@ -164,6 +164,15 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   padding: 4px 8px 8px;
 }
 
+/* With a mouse, the eye and × buttons appear only on hover, in place of the
+   count, so the name keeps their width the rest of the time. Touch screens
+   keep them in place (invisible until tapped), as before. */
+@media (hover: hover) {
+  .artist-row:not(.hidden-artist):not(:hover):not(:focus-within) .eye-btn,
+  .artist-row:not(:hover):not(:focus-within) .remove-btn { display: none; }
+  .artist-row:hover .artist-count,
+  .artist-row:focus-within .artist-count { display: none; }
+}
 /* Artist picture (Spotify, else Deezer, else a letter avatar). */
 .artist-pic {
   flex: 0 0 auto;
