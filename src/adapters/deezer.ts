@@ -54,6 +54,13 @@ export async function getArtist(id: string): Promise<DeezerArtistHit | null> {
   }
 }
 
+/** The titles of an artist's albums, EPs and singles (up to 100). */
+export async function getAlbumTitles(id: string): Promise<string[]> {
+  type Resp = { data?: { title?: string }[] };
+  const r = await dget<Resp>(`/artist/${id}/albums`, { limit: '100' });
+  return (r.data ?? []).map((a) => a.title ?? '').filter(Boolean);
+}
+
 export interface DeezerTrackFresh {
   id: number;
   title: string;
