@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { safeHttpUrl, sameArtistName, sameTitle } from './util.js';
+import { safeHttpUrl, sameArtistName, sameTitle, titleKey } from './util.js';
 import * as spotify from './adapters/spotify.js';
 import { ingestEvidence } from './pipeline/ingest.js';
 import { baselineArtist } from './notifications/sender.js';
@@ -98,61 +98,179 @@ export function pickReleaseMatch(
   return same.sort((a, b) => rank(a) - rank(b))[0] ?? null;
 }
 
+// --- Linking artists to Spotify ----------------------------------------------
+
+/** Not linked (no match, or an error): try again after an hour. */
+const RETRY_MS = 60 * 60_000;
+/** Several same-name candidates and none clearly right: try again daily. */
+const AMBIGUOUS_RETRY_MS = 24 * 60 * 60_000;
+/** Same-name candidates whose catalogs are compared. */
+const MAX_CANDIDATES = 5;
+
+const nextTryKey = (artistId: number) => `spotifylink:next:${artistId}`;
+
+function setState(key: string, value: string): void {
+  db.prepare(
+    `INSERT INTO adapter_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+  ).run(key, value);
+}
+
+type RawEvidenceList = Awaited<ReturnType<typeof spotify.fetchEvidenceForArtist>>;
+
+export type SpotifyArtistMatch =
+  | { status: 'found'; spotifyId: string; evidence?: RawEvidenceList }
+  | { status: 'none' }
+  | { status: 'ambiguous'; candidates: number };
+
 /**
- * Give artists that have no Spotify ID the one Spotify artist with exactly
- * their name. Several Spotify artists with that name, or an ID another artist
- * already holds: the artist is left alone.
- *
- * A newly linked artist's Spotify catalog is fetched and ingested right away,
- * then muted like a new artist's catalog (baselineArtist), so its older
- * releases never go out as notifications. If that fetch fails, the link is
- * undone and the next start tries again.
+ * The Spotify artist for `artist`, by exact name (sameArtistName): from
+ * Spotify's artist search, or else from the artists credited on its newest
+ * known titles. IDs another artist already holds are left out. When several Spotify artists
+ * share the name, the one whose catalog has the most titles in common with the
+ * releases already found for `artist` wins, if it has at least one and no
+ * other candidate ties it.
  */
-export async function linkMissingSpotifyArtists(): Promise<{ linked: string[]; skipped: string[] }> {
-  const linked: string[] = [];
-  const skipped: string[] = [];
-  if (!spotify.isAvailable()) return { linked, skipped };
-  const artists = db.prepare(`
-    SELECT * FROM artists
-    WHERE spotify_id IS NULL AND status = 'active' AND COALESCE(entity_type, 'artist') = 'artist'
-  `).all() as ArtistRow[];
-  for (const artist of artists) {
+export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtistMatch> {
+  const held = db.prepare('SELECT 1 FROM artists WHERE spotify_id = ? AND id != ?');
+  let hits: { id: string; name: string }[] = (await spotify.searchArtists(artist.canonical_name, 10))
+    .filter((h) => sameArtistName(h.name, artist.canonical_name) && !held.get(h.id, artist.id));
+  if (hits.length === 0) {
+    // Spotify's artist search often misses small artists behind famous
+    // near-namesakes ("VANÈS" returns only Vanessas). Their tracks still turn
+    // up: search the newest known titles and take the same-name artists
+    // credited on them.
+    const titles = (db.prepare(`
+      SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'
+      ORDER BY COALESCE(release_date, first_seen_at) DESC LIMIT 3
+    `).all(artist.id) as { display_title: string }[]).map((r) => r.display_title);
+    const found = new Map<string, string>();
+    for (const t of titles) {
+      for (const hit of await spotify.searchRelease(artist.canonical_name, t)) {
+        for (const a of hit.artists) {
+          if (sameArtistName(a.name, artist.canonical_name) && !held.get(a.id, artist.id)) found.set(a.id, a.name);
+        }
+      }
+    }
+    hits = [...found].map(([id, name]) => ({ id, name }));
+  }
+  if (hits.length === 0) return { status: 'none' };
+  if (hits.length === 1) return { status: 'found', spotifyId: hits[0].id };
+
+  const known = new Set((db.prepare(
+    `SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
+  ).all(artist.id) as { display_title: string }[]).map((r) => titleKey(r.display_title)));
+  if (known.size === 0) return { status: 'ambiguous', candidates: hits.length };
+
+  const scored: { id: string; overlap: number; evidence: RawEvidenceList }[] = [];
+  for (const h of hits.slice(0, MAX_CANDIDATES)) {
+    const evidence = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: h.id });
+    const titles = new Set(evidence.map((e) => titleKey(e.raw_title)));
+    scored.push({ id: h.id, overlap: [...titles].filter((t) => known.has(t)).length, evidence });
+  }
+  scored.sort((a, b) => b.overlap - a.overlap);
+  const [best, second] = scored;
+  if (best.overlap >= 1 && best.overlap > (second?.overlap ?? 0)) {
+    return { status: 'found', spotifyId: best.id, evidence: best.evidence };
+  }
+  return { status: 'ambiguous', candidates: hits.length };
+}
+
+/**
+ * Save `spotifyId` on the artist, then fetch, ingest and mute its Spotify
+ * catalog like a new artist's (baselineArtist), so its older releases never
+ * go out as notifications. The artist's Spotify poll is marked as run before
+ * the ID is saved, so the scheduler can't poll it (and notify) meanwhile. If
+ * the catalog fetch fails, the link is undone and the error thrown.
+ */
+export async function linkArtistToSpotify(artistId: number, spotifyId: string, evidence?: RawEvidenceList): Promise<void> {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
+  if (!artist) throw new Error('artist not found');
+  const holder = db.prepare('SELECT canonical_name FROM artists WHERE spotify_id = ? AND id != ?')
+    .get(spotifyId, artistId) as { canonical_name: string } | undefined;
+  if (holder) throw new Error(`that Spotify artist is already linked to ${holder.canonical_name}`);
+
+  const lastRunKey = `lastrun:spotify:${artistId}`;
+  setState(lastRunKey, String(Date.now()));
+  const previous = artist.spotify_id;
+  db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(spotifyId, artistId);
+  let catalog = evidence;
+  if (!catalog) {
     try {
-      const hits = (await spotify.searchArtists(artist.canonical_name, 10))
-        .filter((h) => sameArtistName(h.name, artist.canonical_name));
-      const taken = hits.length === 1
-        && db.prepare('SELECT 1 FROM artists WHERE spotify_id = ?').get(hits[0].id);
-      if (hits.length !== 1 || taken) {
-        skipped.push(artist.canonical_name);
-        continue;
-      }
-      const spotifyId = hits[0].id;
-      // Mark this artist's Spotify poll as just run before saving the ID, so the
-      // scheduler can't poll it (and notify) while the catalog below is fetched.
-      const lastRunKey = `lastrun:spotify:${artist.id}`;
-      db.prepare(
-        `INSERT INTO adapter_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
-      ).run(lastRunKey, String(Date.now()));
-      db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(spotifyId, artist.id);
-      let evidence;
-      try {
-        evidence = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: spotifyId });
-      } catch (err) {
-        db.prepare('UPDATE artists SET spotify_id = NULL WHERE id = ?').run(artist.id);
-        db.prepare('DELETE FROM adapter_state WHERE key = ?').run(lastRunKey);
-        throw err;
-      }
-      // No await between these: a notification dispatch cannot run in between.
-      ingestEvidence(evidence);
-      db.prepare('UPDATE artists SET notify_baseline_at = NULL WHERE id = ?').run(artist.id);
-      baselineArtist(artist.id);
-      linked.push(artist.canonical_name);
+      catalog = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: spotifyId });
     } catch (err) {
-      console.warn(`[spotify] could not link ${artist.canonical_name}:`, (err as Error).message);
-      skipped.push(artist.canonical_name);
+      db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(previous, artistId);
+      db.prepare('DELETE FROM adapter_state WHERE key = ?').run(lastRunKey);
+      throw err;
     }
   }
-  if (linked.length) console.log(`[spotify] linked ${linked.length} artist(s) by exact name: ${linked.join(', ')}`);
+  // No await between these: a notification dispatch cannot run in between.
+  ingestEvidence(catalog);
+  db.prepare('UPDATE artists SET notify_baseline_at = NULL WHERE id = ?').run(artistId);
+  baselineArtist(artistId);
+  db.prepare('DELETE FROM adapter_state WHERE key = ?').run(nextTryKey(artistId));
+}
+
+const linking = new Set<number>();
+
+/**
+ * Link one artist that has no Spotify ID. Run by the scheduler right after
+ * each artist's poll, so a new artist is linked within its first sweep and an
+ * unlinked one is retried: after an hour, or a day when the name is ambiguous.
+ * Waits for the artist's first poll (notify_baseline_at), so the catalog that
+ * poll ingests is muted before the Spotify one is added. `force` skips the
+ * retry delay (per-artist "Check now").
+ */
+export async function linkArtistIfMissing(
+  artistId: number,
+  opts: { force?: boolean } = {},
+): Promise<'linked' | 'none' | 'ambiguous' | 'waiting' | 'error'> {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
+  if (!artist || artist.spotify_id || artist.status !== 'active' || artist.entity_type === 'label') return 'waiting';
+  if (!artist.notify_baseline_at || !spotify.isAvailable() || linking.has(artistId)) return 'waiting';
+  if (!opts.force) {
+    const next = db.prepare('SELECT value FROM adapter_state WHERE key = ?').get(nextTryKey(artistId)) as { value: string } | undefined;
+    if (next && Number(next.value) > Date.now()) return 'waiting';
+  }
+  linking.add(artistId);
+  try {
+    const match = await findSpotifyArtist(artist);
+    if (match.status === 'found') {
+      await linkArtistToSpotify(artistId, match.spotifyId, match.evidence);
+      console.log(`[spotify] linked ${artist.canonical_name} to Spotify artist ${match.spotifyId}`);
+      return 'linked';
+    }
+    setState(nextTryKey(artistId), String(Date.now() + (match.status === 'ambiguous' ? AMBIGUOUS_RETRY_MS : RETRY_MS)));
+    return match.status;
+  } catch (err) {
+    console.warn(`[spotify] could not link ${artist.canonical_name}:`, (err as Error).message);
+    setState(nextTryKey(artistId), String(Date.now() + RETRY_MS));
+    return 'error';
+  } finally {
+    linking.delete(artistId);
+  }
+}
+
+/** linkArtistIfMissing for every active artist without a Spotify ID. */
+export async function linkMissingSpotifyArtists(opts: { force?: boolean } = {}): Promise<{ linked: string[]; skipped: string[] }> {
+  const linked: string[] = [];
+  const skipped: string[] = [];
+  const artists = db.prepare(`
+    SELECT id, canonical_name FROM artists
+    WHERE spotify_id IS NULL AND status = 'active' AND COALESCE(entity_type, 'artist') = 'artist'
+  `).all() as { id: number; canonical_name: string }[];
+  for (const a of artists) {
+    const r = await linkArtistIfMissing(a.id, opts);
+    (r === 'linked' ? linked : skipped).push(a.canonical_name);
+  }
   return { linked, skipped };
+}
+
+/** Spotify artist ID from an open.spotify.com URL, a spotify: URI or a bare ID. */
+export function parseSpotifyArtistId(input: string): string | null {
+  const s = input.trim();
+  const m = /open\.spotify\.com\/(?:intl-[a-z]{2}\/)?artist\/([A-Za-z0-9]{22})/.exec(s)
+    ?? /^spotify:artist:([A-Za-z0-9]{22})$/.exec(s)
+    ?? /^([A-Za-z0-9]{22})$/.exec(s);
+  return m ? m[1] : null;
 }

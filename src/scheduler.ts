@@ -9,6 +9,7 @@ import * as deezer from './adapters/deezer.js';
 import * as rss from './adapters/rss.js';
 import { ingestEvidence } from './pipeline/ingest.js';
 import { dispatchPendingNotifications, baselineArtist } from './notifications/sender.js';
+import { linkArtistIfMissing } from './spotifyLinks.js';
 import { refreshArtistImage } from './artistImages.js';
 import { linkOtherSources, linkWithoutTitles, onlySpotify } from './sourceLinks.js';
 
@@ -203,6 +204,8 @@ export async function runAllOnce(): Promise<void> {
     // Right after a (possibly brand-new) artist's catalog is ingested, mute that
     // initial catalog so only later, genuinely-new releases will notify.
     baselineArtist(artist.id);
+    // Artists without a Spotify ID get one here (retried hourly when unlinked).
+    await linkArtistIfMissing(artist.id);
     // Sidebar picture: fetched once, then checked weekly.
     await refreshArtistImage(artist.id);
   }
@@ -230,6 +233,7 @@ export async function runArtistOnce(artistId: number): Promise<CheckReport | nul
   db.prepare("DELETE FROM adapter_state WHERE key LIKE 'lastrun:%:' || ?").run(String(artistId));
   const { linked, sources } = await syncArtist(artist, 1, { force: true });
   baselineArtist(artist.id);
+  await linkArtistIfMissing(artist.id, { force: true });
   await refreshArtistImage(artist.id);
   await dispatchPendingNotifications();
   return { linked, sources, newReleases: countReleases(artistId) - before, spotifyOnly: onlySpotify(artist) };
