@@ -1615,6 +1615,7 @@ const LABELS = {
   SMTP_PASS: 'SMTP password',
   SMTP_FROM: 'SMTP "From"',
   DISCORD_WEBHOOK_URL: 'Discord webhook URL',
+  DISCORD_MENTION: 'Discord ping: everyone, here or a user ID (empty: none)',
   POLL_RSS_MIN: 'RSS poll (min)',
   POLL_MUSICBRAINZ_MIN: 'MusicBrainz poll (min)',
   POLL_SPOTIFY_MIN: 'Spotify poll (min)',
