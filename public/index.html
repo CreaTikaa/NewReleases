@@ -68,6 +68,7 @@
           <div class="artist-actions hidden" id="artist-actions">
             <button class="chip" id="btn-artist-poll" title="Poll every source for this artist right now">⟳ Check</button>
             <button class="chip" id="btn-artist-note" title="Attach a private note to this artist">✎ Note</button>
+            <button class="chip" id="btn-artist-picture" title="Upload or link your own picture for this artist">◐ Picture</button>
             <button class="chip" id="btn-artist-snooze" title="Mute notifications for this artist for a while">Snooze</button>
             <button class="chip" id="btn-artist-merge" title="Merge a duplicate entry into this artist">⇄ Merge</button>
           </div>
@@ -174,6 +175,32 @@
         <button type="button" id="do-merge" class="primary">Merge</button>
       </div>
       <div id="merge-msg" class="muted small"></div>
+    </div>
+  </dialog>
+
+  <!-- Artist picture dialog -->
+  <dialog id="pic-dialog" class="modal">
+    <div class="modal-header">
+      <h2>Picture for <span id="pic-artist"></span></h2>
+      <button type="button" id="close-pic" class="icon-btn" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="pic-current">
+        <img id="pic-preview" alt="" width="96" height="96" referrerpolicy="no-referrer" />
+        <p class="muted small" id="pic-source"></p>
+      </div>
+      <label class="secondary file-btn">Upload an image…
+        <input type="file" id="pic-file" accept="image/png,image/jpeg,image/gif,image/webp" />
+      </label>
+      <p class="muted small">PNG, JPEG, GIF or WebP, up to 5 MB.</p>
+      <div class="pic-url-row">
+        <input id="pic-url" type="url" placeholder="…or paste an image link (https://…)" autocomplete="off" />
+        <button type="button" id="pic-use-url" class="secondary">Use link</button>
+      </div>
+      <div class="pic-actions">
+        <button type="button" id="pic-reset" class="secondary">Reset to automatic</button>
+      </div>
+      <div id="pic-msg" class="muted small"></div>
     </div>
   </dialog>
 

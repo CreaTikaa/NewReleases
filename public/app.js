@@ -123,6 +123,12 @@ function letterArtUrl(name) {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
+/** A URL the app gives (possibly relative, like /api/artists/1/image) as an absolute one. */
+function absUrl(u) {
+  if (!u) return '';
+  try { return new URL(u, location.href).href; } catch { return ''; }
+}
+
 function isSnoozed(sub) {
   return sub.snoozed_until && Date.parse(sub.snoozed_until.replace(' ', 'T') + 'Z') > Date.now();
 }
@@ -217,7 +223,10 @@ function renderArtistList() {
     row.innerHTML = `
       <span class="drag-handle" title="Drag to pin / reorder">⋮⋮</span>
       <button class="pin-btn ${isPinned ? 'is-pinned' : ''}" data-pin="${s.artist_id}" title="${isPinned ? 'Unpin from top' : 'Pin to top'}">${isPinned ? '★' : '☆'}</button>
-      <img class="artist-pic" src="${safeUrl(s.image_url) || letterArtUrl(s.canonical_name)}" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" />
+      <button type="button" class="pic-btn" data-pic="${s.artist_id}" title="${s.image_url ? 'Change picture' : 'No picture found: add one'}" aria-label="Picture for ${escapeHtml(s.canonical_name)}">
+        <img class="artist-pic" src="${safeUrl(absUrl(s.image_url)) || letterArtUrl(s.canonical_name)}" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" />
+        <span class="pic-edit" aria-hidden="true">${s.image_url ? '✎' : '+'}</span>
+      </button>
       <span class="artist-name" ${s.notes ? `title="${escapeHtml(s.notes)}"` : ''}>${escapeHtml(s.canonical_name)}</span>
       ${s.entity_type === 'label' ? '' : s.spotify_id
         ? `<a class="sp-artist-link" href="https://open.spotify.com/artist/${encodeURIComponent(s.spotify_id)}" target="_blank" rel="noopener" title="Open ${escapeHtml(s.canonical_name)} on Spotify" aria-label="Open on Spotify">${ICON_SPOTIFY}</a>`
@@ -230,7 +239,7 @@ function renderArtistList() {
       <button class="remove-btn" data-remove="${s.artist_id}" title="Remove ${escapeHtml(s.canonical_name)}">×</button>
     `;
     row.addEventListener('click', (e) => {
-      if (e.target.closest('[data-remove], [data-eye], [data-pin], .drag-handle, .sp-artist-link, [data-link-spotify]')) return;
+      if (e.target.closest('[data-remove], [data-eye], [data-pin], .drag-handle, .sp-artist-link, [data-link-spotify], [data-pic]')) return;
       selectArtist(s.artist_id);
     });
     list.appendChild(row);
@@ -254,6 +263,14 @@ function renderArtistList() {
         alert(`Could not link: ${msg}`);
         b.disabled = false;
       }
+    }),
+  );
+
+  // The picture opens the picture dialog.
+  list.querySelectorAll('[data-pic]').forEach((b) =>
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openPictureDialog(Number(b.dataset.pic));
     }),
   );
 
@@ -1644,6 +1661,7 @@ const LABELS = {
 };
 
 async function openSettings() {
+  openBackgroundSettings();
   const r = await api('/settings');
   const form = $('#settings-form');
   form.innerHTML = '';
@@ -1809,6 +1827,73 @@ $('#btn-artist-poll').addEventListener('click', async () => {
     await Promise.all([refreshSubs(), refreshReleases()]);
   } catch (err) { alert('Poll failed: ' + err.message); }
   finally { btn.textContent = '⟳ Check'; btn.disabled = false; }
+});
+
+// ---- Artist picture (upload, link, reset) ----
+const picDialog = $('#pic-dialog');
+const PIC_SOURCES = {
+  spotify: 'Spotify', deezer: 'Deezer', wikidata: 'Wikimedia Commons (via MusicBrainz)',
+  apple: 'Apple Music', bandcamp: 'Bandcamp', site: "the artist's website", custom: 'your own picture',
+};
+let picArtistId = null;
+
+function errorText(err) {
+  try { return JSON.parse(err.message).error ?? err.message; } catch { return err.message; }
+}
+
+function showPicture(sub) {
+  $('#pic-artist').textContent = sub.canonical_name;
+  $('#pic-preview').src = safeUrl(absUrl(sub.image_url)) || letterArtUrl(sub.canonical_name);
+  $('#pic-source').textContent = sub.image_url
+    ? `Current picture: ${PIC_SOURCES[sub.image_source] ?? 'found automatically'}.`
+    : 'No picture found on Spotify, Deezer, Wikimedia, Apple Music, Bandcamp or the artist\'s site.';
+  $('#pic-reset').disabled = sub.image_source !== 'custom';
+}
+
+function openPictureDialog(artistId) {
+  const sub = state.subs.find((s) => s.artist_id === artistId);
+  if (!sub) return;
+  picArtistId = artistId;
+  $('#pic-url').value = '';
+  $('#pic-file').value = '';
+  $('#pic-msg').textContent = '';
+  showPicture(sub);
+  picDialog.showModal();
+}
+
+async function changePicture(request, doneText) {
+  const msg = $('#pic-msg');
+  msg.textContent = 'Saving…';
+  try {
+    await request();
+    await refreshSubs();
+    const sub = state.subs.find((s) => s.artist_id === picArtistId);
+    if (sub) showPicture(sub);
+    msg.textContent = doneText;
+  } catch (err) {
+    msg.textContent = `Could not save: ${errorText(err)}`;
+  }
+}
+
+$('#pic-file').addEventListener('change', () => {
+  const file = $('#pic-file').files[0];
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { $('#pic-msg').textContent = 'That image is larger than 5 MB.'; return; }
+  changePicture(() => api(`/artists/${picArtistId}/image`, {
+    method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+  }), 'Picture saved.');
+});
+$('#pic-use-url').addEventListener('click', () => {
+  const url = $('#pic-url').value.trim();
+  if (!url) return;
+  changePicture(() => api(`/artists/${picArtistId}/image`, { method: 'POST', body: JSON.stringify({ url }) }), 'Picture saved.');
+});
+$('#pic-reset').addEventListener('click', () =>
+  changePicture(() => api(`/artists/${picArtistId}/image`, { method: 'DELETE' }), 'Back to the automatic picture.'));
+$('#close-pic').addEventListener('click', () => picDialog.close());
+picDialog.addEventListener('click', (e) => { if (e.target === picDialog) picDialog.close(); });
+$('#btn-artist-picture').addEventListener('click', () => {
+  if (state.selectedArtistId != null) openPictureDialog(state.selectedArtistId);
 });
 
 $('#btn-artist-note').addEventListener('click', async () => {
@@ -2094,8 +2179,112 @@ async function handleShareTarget() {
   });
 }
 
+// ---- Background picture (Settings > Background) ----
+// The page and the Settings preview use the same markup (.bg-frame > .bg-layer)
+// and CSS variables: --bg-image, --bg-blur, --bg-zoom, --bg-dim.
+const bg = { saved: null, draft: null };
+
+function paintBackground(frame, look, blurScale = 1) {
+  const url = safeUrl(absUrl(look?.image_url));
+  frame.style.setProperty('--bg-image', url ? `url("${url.replace(/"/g, '%22')}")` : 'none');
+  frame.style.setProperty('--bg-blur', `${((look?.blur ?? 0) * blurScale).toFixed(1)}px`);
+  frame.style.setProperty('--bg-zoom', String((look?.zoom ?? 100) / 100));
+  frame.style.setProperty('--bg-dim', String((look?.dim ?? 0) / 100));
+  frame.classList.toggle('has-image', !!url);
+}
+
+function applyBackground(look) {
+  bg.saved = look;
+  paintBackground($('#app-bg'), look);
+  document.documentElement.classList.toggle('has-bg', !!look?.image_url);
+}
+
+/** The preview is smaller than the page, so its blur is scaled down to look the same. */
+function paintPreview() {
+  const frame = $('#bg-preview');
+  const scale = frame.clientWidth / Math.max(window.innerWidth, 1);
+  paintBackground(frame, bg.draft, scale || 1);
+  for (const k of ['blur', 'zoom', 'dim']) {
+    $(`#bg-${k}`).value = bg.draft[k];
+    $(`#bg-${k}-v`).textContent = k === 'blur' ? `${bg.draft[k]} px` : `${bg.draft[k]} %`;
+  }
+  $('#bg-remove').disabled = !bg.draft.image_url;
+}
+
+async function loadBackground() {
+  try { applyBackground(await api('/background')); } catch { /* keep the theme's plain background */ }
+}
+
+function openBackgroundSettings() {
+  bg.draft = { ...(bg.saved ?? { image_url: null, blur: 0, zoom: 100, dim: 30 }) };
+  $('#bg-msg').textContent = '';
+  $('#bg-file').value = '';
+  // The dialog must be open for the preview to have a width.
+  requestAnimationFrame(paintPreview);
+}
+
+for (const k of ['blur', 'zoom', 'dim']) {
+  $(`#bg-${k}`).addEventListener('input', (e) => {
+    bg.draft[k] = Number(e.target.value);
+    $('#bg-msg').textContent = 'Not applied yet.';
+    paintPreview();
+  });
+}
+
+function bgError(err) {
+  try { return JSON.parse(err.message).error ?? err.message; } catch { return err.message; }
+}
+
+$('#bg-file').addEventListener('change', async () => {
+  const file = $('#bg-file').files[0];
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) { $('#bg-msg').textContent = 'That image is larger than 10 MB.'; return; }
+  $('#bg-msg').textContent = 'Uploading…';
+  try {
+    const saved = await api('/background', {
+      method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+    });
+    // The new picture shows at once, with the sliders as they are in the dialog.
+    const look = await api('/background', {
+      method: 'PUT', body: JSON.stringify({ blur: bg.draft.blur, zoom: bg.draft.zoom, dim: bg.draft.dim }),
+    });
+    bg.draft = { ...look, image_url: saved.image_url };
+    applyBackground(bg.draft);
+    paintPreview();
+    $('#bg-msg').textContent = 'Background set.';
+  } catch (err) {
+    $('#bg-msg').textContent = `Could not upload: ${bgError(err)}`;
+  }
+});
+
+$('#bg-remove').addEventListener('click', async () => {
+  try {
+    bg.draft = await api('/background', { method: 'DELETE' });
+    applyBackground(bg.draft);
+    paintPreview();
+    $('#bg-msg').textContent = 'Background removed.';
+  } catch (err) {
+    $('#bg-msg').textContent = `Could not remove: ${bgError(err)}`;
+  }
+});
+
+$('#bg-save').addEventListener('click', async () => {
+  try {
+    const look = await api('/background', {
+      method: 'PUT', body: JSON.stringify({ blur: bg.draft.blur, zoom: bg.draft.zoom, dim: bg.draft.dim }),
+    });
+    bg.draft = look;
+    applyBackground(look);
+    paintPreview();
+    $('#bg-msg').textContent = 'Applied.';
+  } catch (err) {
+    $('#bg-msg').textContent = `Could not save: ${bgError(err)}`;
+  }
+});
+
 // ---- Boot ----
 (async function init() {
+  loadBackground();
   await refreshStatus();
   await refreshSubs();
   await refreshReleases();
