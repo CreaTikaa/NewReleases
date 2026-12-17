@@ -9,6 +9,7 @@ import * as deezer from './adapters/deezer.js';
 import * as rss from './adapters/rss.js';
 import { ingestEvidence } from './pipeline/ingest.js';
 import { dispatchPendingNotifications, baselineArtist } from './notifications/sender.js';
+import { linkArtistIfMissing } from './spotifyLinks.js';
 
 type Adapter = (a: ArtistRow) => Promise<RawEvidence[]>;
 
@@ -135,6 +136,8 @@ export async function runAllOnce(): Promise<void> {
     // Right after a (possibly brand-new) artist's catalog is ingested, mute that
     // initial catalog so only later, genuinely-new releases will notify.
     baselineArtist(artist.id);
+    // Artists without a Spotify ID get one here (retried hourly when unlinked).
+    await linkArtistIfMissing(artist.id);
   }
   const sent = await dispatchPendingNotifications();
   if (sent) console.log(`[notify] sent ${sent} email(s)`);
@@ -149,6 +152,7 @@ export async function runArtistOnce(artistId: number): Promise<void> {
     await runAdapterForArtist(name, artist, 1);
   }
   baselineArtist(artist.id);
+  await linkArtistIfMissing(artist.id, { force: true });
   await dispatchPendingNotifications();
 }
 

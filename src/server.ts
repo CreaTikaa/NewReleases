@@ -5,7 +5,6 @@ import { api } from './routes/api.js';
 import { startScheduler } from './scheduler.js';
 import { ensureChannelInitialized } from './notifications/sender.js';
 import './db.js';
-import { linkMissingSpotifyArtists } from './spotifyLinks.js';
 
 const app = express();
 
@@ -59,9 +58,3 @@ app.listen(config.port, config.host, () => {
 });
 
 startScheduler();
-
-// Artists added without a Spotify ID get one when Spotify has exactly one
-// artist with their name, so "Listen" links and polling can use Spotify.
-setTimeout(() => {
-  linkMissingSpotifyArtists().catch((err) => console.warn('[spotify] artist linking failed:', (err as Error).message));
-}, 15_000).unref();

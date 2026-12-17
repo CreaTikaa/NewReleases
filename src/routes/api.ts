@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { config } from '../config.js';
 import { searchAll, upsertArtist } from '../artistResolver.js';
-import { resolveSpotifyUrl } from '../spotifyLinks.js';
+import { resolveSpotifyUrl, linkArtistToSpotify, parseSpotifyArtistId } from '../spotifyLinks.js';
 import type { ReleaseRow } from '../types.js';
 import { runAllOnce, runArtistOnce, adapterHealthReport } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
@@ -762,6 +762,29 @@ api.post('/releases/:id/listen-later', (req, res) => {
   const newVal = row.listen_later_at ? null : new Date().toISOString();
   db.prepare('UPDATE releases SET listen_later_at = ? WHERE id = ?').run(newVal, id);
   res.json({ ok: true, listen_later_at: newVal });
+});
+
+// --- Link an artist to Spotify by hand ------------------------------------------
+// For artists the automatic linking left alone (several Spotify artists with
+// the name, or none). Takes the artist's Spotify URL, URI or ID.
+api.post('/artists/:id/spotify', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' });
+  const parsed = z.object({ url: z.string().min(1).max(300) }).safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: 'url required' });
+  const spotifyId = parseSpotifyArtistId(parsed.data.url);
+  if (!spotifyId) return res.status(400).json({ error: 'Not a Spotify artist link (open.spotify.com/artist/…)' });
+  if (!db.prepare('SELECT 1 FROM artists WHERE id = ?').get(id)) return res.status(404).json({ error: 'not found' });
+  if (!spotify.isAvailable()) return res.status(503).json({ error: 'Spotify is not configured or paused' });
+  const sp = await spotify.getArtist(spotifyId);
+  if (!sp) return res.status(404).json({ error: 'Spotify has no artist with that ID' });
+  try {
+    await linkArtistToSpotify(id, spotifyId);
+    res.json({ ok: true, spotify_id: spotifyId, spotify_name: sp.name });
+  } catch (err) {
+    const msg = (err as Error).message;
+    res.status(/already linked/.test(msg) ? 409 : 502).json({ error: msg });
+  }
 });
 
 // --- Listen on Spotify -------------------------------------------------------------

@@ -151,6 +151,8 @@ function verifyBadge(s) {
 // never center properly inside a circle. SVGs flex-center exactly. The play
 // triangle is nudged right so it looks optically centered.
 const ICON_PLAY = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M8.2 5.3v13.4a.6.6 0 0 0 .92.5l10.3-6.7a.6.6 0 0 0 0-1L9.12 4.8a.6.6 0 0 0-.92.5z"/></svg>';
+// Spotify's mark (circle and three arcs), drawn in currentColor.
+const ICON_SPOTIFY = '<svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="M6.4 9.1c3.8-1.1 8.2-.8 11.4 1M7 12.3c3.2-.9 6.8-.6 9.6 1.1M7.6 15.3c2.6-.7 5.4-.5 7.6.9" fill="none" stroke="var(--bg-soft)" stroke-width="1.6" stroke-linecap="round"/></svg>';
 const ICON_PAUSE = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><rect x="6.6" y="5" width="3.9" height="14" rx="1"/><rect x="13.5" y="5" width="3.9" height="14" rx="1"/></svg>';
 
 const EYE_OPEN = `<svg class="eye-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -204,6 +206,9 @@ function renderArtistList() {
       <span class="drag-handle" title="Drag to pin / reorder">⋮⋮</span>
       <button class="pin-btn ${isPinned ? 'is-pinned' : ''}" data-pin="${s.artist_id}" title="${isPinned ? 'Unpin from top' : 'Pin to top'}">${isPinned ? '★' : '☆'}</button>
       <span class="artist-name" ${s.notes ? `title="${escapeHtml(s.notes)}"` : ''}>${escapeHtml(s.canonical_name)}</span>
+      ${s.entity_type === 'label' ? '' : s.spotify_id
+        ? `<a class="sp-artist-link" href="https://open.spotify.com/artist/${encodeURIComponent(s.spotify_id)}" target="_blank" rel="noopener" title="Open ${escapeHtml(s.canonical_name)} on Spotify" aria-label="Open on Spotify">${ICON_SPOTIFY}</a>`
+        : `<button class="sp-missing" data-link-spotify="${s.artist_id}" title="Not linked to Spotify yet: click to paste the artist's Spotify link">no Spotify</button>`}
       ${s.entity_type === 'label' ? '<span class="label-badge" title="Record label">label</span>' : ''}
       ${isSnoozed(s) ? `<span class="snooze-badge" title="Notifications snoozed until ${escapeHtml(String(s.snoozed_until).slice(0, 10))}">💤</span>` : ''}
       ${verifyBadge(s)}
@@ -212,11 +217,32 @@ function renderArtistList() {
       <button class="remove-btn" data-remove="${s.artist_id}" title="Remove ${escapeHtml(s.canonical_name)}">×</button>
     `;
     row.addEventListener('click', (e) => {
-      if (e.target.closest('[data-remove], [data-eye], [data-pin], .drag-handle')) return;
+      if (e.target.closest('[data-remove], [data-eye], [data-pin], .drag-handle, .sp-artist-link, [data-link-spotify]')) return;
       selectArtist(s.artist_id);
     });
     list.appendChild(row);
   }
+
+  // "no Spotify": link the artist by pasting its Spotify page
+  list.querySelectorAll('[data-link-spotify]').forEach((b) =>
+    b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = Number(b.dataset.linkSpotify);
+      const sub = state.subs.find((x) => x.artist_id === id);
+      const url = prompt(`Spotify link for ${sub?.canonical_name ?? 'this artist'} (open.spotify.com/artist/…):`, '');
+      if (!url) return;
+      b.disabled = true;
+      try {
+        await api(`/artists/${id}/spotify`, { method: 'POST', body: JSON.stringify({ url }) });
+        await refreshSubs(); // the button turns into the Spotify icon
+      } catch (err) {
+        let msg = err.message;
+        try { msg = JSON.parse(msg).error ?? msg; } catch { /* plain text */ }
+        alert(`Could not link: ${msg}`);
+        b.disabled = false;
+      }
+    }),
+  );
 
   // Pin / unpin clicks
   list.querySelectorAll('[data-pin]').forEach((b) =>
