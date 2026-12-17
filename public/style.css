@@ -1428,3 +1428,83 @@ body.art-hidden .release-row { grid-template-columns: 1fr auto auto auto; }
   .release-row a.listen,
   .release-row > span:last-child { grid-area: listen; justify-self: end; }
 }
+
+/* ---- Background picture (Settings > Background) ----
+   .bg-frame holds a .bg-layer (the picture, blurred and zoomed) and, on top, a
+   layer of the theme's background color at --bg-dim opacity: darker on dark
+   themes, lighter on light ones, so text stays readable. */
+.bg-frame { position: relative; overflow: hidden; }
+.bg-frame .bg-layer {
+  position: absolute;
+  /* Reach past the edges so the blur doesn't fade them out. */
+  inset: calc(var(--bg-blur, 0px) * -2);
+  background: var(--bg-image, none) center / cover no-repeat;
+  transform: scale(var(--bg-zoom, 1));
+  filter: blur(var(--bg-blur, 0px));
+}
+.bg-frame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  opacity: var(--bg-dim, 0);
+  pointer-events: none;
+}
+#app-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  display: none;
+}
+html.has-bg #app-bg { display: block; }
+/* With a picture behind them, panels and rows let some of it through. */
+html.has-bg body { background: var(--bg); }
+html.has-bg .sidebar { background: color-mix(in srgb, var(--bg-soft) 72%, transparent); }
+html.has-bg .release-row { background: color-mix(in srgb, var(--card) 82%, transparent); }
+
+.bg-settings { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.bg-settings h3 { margin: 0; font-size: 15px; }
+.bg-preview {
+  height: 170px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bg-preview:not(.has-image) .bg-layer { display: none; }
+.bg-sample {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(80%, 360px);
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  font-size: 13px;
+}
+.bg-sample-art { width: 38px; height: 38px; border-radius: 6px; background: var(--accent-soft); flex: 0 0 auto; }
+.bg-sample-text { flex: 1; line-height: 1.3; }
+.bg-sample-listen { color: var(--accent); border: 1px solid var(--border-strong); border-radius: 7px; padding: 4px 8px; font-size: 12px; }
+.bg-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bg-btn {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.bg-btn:hover:not(:disabled) { border-color: var(--accent-dim); color: var(--accent); }
+.bg-btn:disabled { opacity: 0.45; cursor: default; }
+.bg-settings .file-btn { position: relative; display: inline-flex; cursor: pointer; }
+.bg-settings .file-btn input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.bg-slider { display: grid; grid-template-columns: 48px 1fr 52px; align-items: center; gap: 10px; font-size: 13px; }
+.bg-slider input[type=range] { width: 100%; accent-color: var(--accent); }
+.bg-slider output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bg-save-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
