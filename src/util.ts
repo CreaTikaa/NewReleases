@@ -164,22 +164,34 @@ export async function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/**
+ * fetch with retries on network errors, 429 and 503.
+ *
+ * The scheduler awaits every request in turn, so one request must never hold it
+ * for long: each attempt times out after `timeoutMs` (30 s), and a Retry-After
+ * longer than `maxWaitMs` (60 s) is not waited out. The 429/503 response is
+ * returned instead, for the caller to back off (Spotify pauses itself). Before
+ * this, a Spotify 429 asking for hours stalled every artist's sync.
+ */
 export async function fetchWithRetry(
   url: string,
   init: RequestInit = {},
-  opts: { retries?: number; baseDelayMs?: number } = {},
+  opts: { retries?: number; baseDelayMs?: number; maxWaitMs?: number; timeoutMs?: number } = {},
 ): Promise<Response> {
   const retries = opts.retries ?? 3;
   const base = opts.baseDelayMs ?? 500;
+  const maxWait = opts.maxWaitMs ?? 60_000;
+  const timeout = opts.timeoutMs ?? 30_000;
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, init.signal ? init : { ...init, signal: AbortSignal.timeout(timeout) });
       if (res.status === 429 || res.status === 503) {
         const retryAfter = Number(res.headers.get('retry-after'));
         const delay = Number.isFinite(retryAfter) && retryAfter > 0
           ? retryAfter * 1000
           : base * Math.pow(2, attempt);
+        if (delay > maxWait) return res;
         if (attempt < retries) {
           await sleep(delay);
           continue;
