@@ -137,9 +137,18 @@ async function refreshSubs() {
   updateAllCount();
 }
 
+/** "All artists" shows how many artists you follow; the tooltip adds labels and releases. */
 function updateAllCount() {
-  const total = state.subs.reduce((acc, s) => acc + (s.release_count || 0), 0);
-  $('#all-count').textContent = total;
+  const releases = state.subs.reduce((acc, s) => acc + (s.release_count || 0), 0);
+  const labels = state.subs.filter((s) => s.entity_type === 'label').length;
+  const artists = state.subs.length - labels;
+  const el = $('#all-count');
+  el.textContent = artists;
+  el.title = [
+    `${artists} artist${artists === 1 ? '' : 's'}`,
+    labels ? `${labels} label${labels === 1 ? '' : 's'}` : '',
+    `${releases} release${releases === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(', ');
 }
 
 function verifyBadge(s) {
