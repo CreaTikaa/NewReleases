@@ -76,6 +76,41 @@ export async function searchArtists(query: string, limit = 8): Promise<SpotifyAr
   return r.artists?.items ?? [];
 }
 
+export interface SpotifyReleaseHit {
+  type: 'track' | 'album';
+  name: string;
+  url: string;
+  album_type?: string;
+  artists: { id: string; name: string }[];
+}
+
+/**
+ * Tracks and albums matching a release title by an artist. The title goes in
+ * unfiltered: a `track:` filter drops albums from the album results.
+ */
+export async function searchRelease(artistName: string, title: string): Promise<SpotifyReleaseHit[]> {
+  if (!config.spotify.enabled) return [];
+  const quote = (s: string) => s.replace(/"/g, ' ').trim();
+  type Item = { name: string; album_type?: string; external_urls?: { spotify?: string }; artists?: { id: string; name: string }[] };
+  type Resp = { tracks?: { items?: Item[] }; albums?: { items?: Item[] } };
+  const r = await sget<Resp>('/search', {
+    q: `${quote(title)} artist:"${quote(artistName)}"`,
+    type: 'track,album',
+    limit: '10',
+    market: config.spotify.market,
+  });
+  const out: SpotifyReleaseHit[] = [];
+  const add = (type: 'track' | 'album', items: Item[] | undefined) => {
+    for (const it of items ?? []) {
+      const url = it.external_urls?.spotify;
+      if (url) out.push({ type, name: it.name, url, album_type: it.album_type, artists: it.artists ?? [] });
+    }
+  };
+  add('track', r.tracks?.items);
+  add('album', r.albums?.items);
+  return out;
+}
+
 interface SpotifyAlbum {
   id: string;
   album_type?: string;

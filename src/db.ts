@@ -114,6 +114,7 @@ export function migrate(): void {
   ensureColumn('artists', 'notes', 'TEXT');
   ensureColumn('artists', 'entity_type', "TEXT NOT NULL DEFAULT 'artist'");
   ensureColumn('releases', 'listen_later_at', 'TEXT');
+  ensureColumn('releases', 'spotify_url', 'TEXT');
 }
 
 migrate();

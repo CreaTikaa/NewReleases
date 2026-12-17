@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { config } from '../config.js';
 import { searchAll, searchMore, upsertArtist } from '../artistResolver.js';
+import { resolveSpotifyUrl } from '../spotifyLinks.js';
 import type { ReleaseRow } from '../types.js';
 import { runAllOnce, runArtistOnce, adapterHealthReport } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
@@ -773,6 +774,17 @@ api.post('/releases/:id/listen-later', (req, res) => {
   const newVal = row.listen_later_at ? null : new Date().toISOString();
   db.prepare('UPDATE releases SET listen_later_at = ? WHERE id = ?').run(newVal, id);
   res.json({ ok: true, listen_later_at: newVal });
+});
+
+// --- Listen on Spotify -------------------------------------------------------------
+// The feed's "Listen" link. Redirects to the release's Spotify page, found and
+// saved on first use, or to a Spotify search when Spotify has no exact match.
+api.get('/releases/:id/listen', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' });
+  const r = await resolveSpotifyUrl(id);
+  if (!r) return res.status(404).json({ error: 'not found' });
+  res.redirect(302, r.url);
 });
 
 // --- Preview URL resolution -------------------------------------------------------
