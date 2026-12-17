@@ -11,6 +11,10 @@ let expiresAt = 0;
 // serve) pauses the adapter for a while instead of until the next restart, so
 // a lifted restriction is picked up without anyone touching the server.
 const BLOCK_COOLDOWN_MS = 60 * 60_000;
+// A 429 that fetchWithRetry did not wait out pauses the adapter for as long as
+// Spotify asks (Retry-After), between 1 minute and 24 hours.
+const RATE_LIMIT_MIN_MS = 60_000;
+const RATE_LIMIT_MAX_MS = 24 * 60 * 60_000;
 let blockedUntil = 0;
 let blockReason = '';
 
@@ -18,9 +22,18 @@ function isBlocked(): boolean { return Date.now() < blockedUntil; }
 export function isAvailable(): boolean { return config.spotify.enabled && !isBlocked(); }
 export function blockedReason(): string { return isBlocked() ? blockReason : ''; }
 
+function pauseForRateLimit(res: Response): never {
+  const retryAfter = Number(res.headers.get('retry-after'));
+  const ms = Math.min(RATE_LIMIT_MAX_MS, Math.max(RATE_LIMIT_MIN_MS, Number.isFinite(retryAfter) ? retryAfter * 1000 : 0));
+  blockedUntil = Date.now() + ms;
+  blockReason = `rate limited (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
+  console.warn(`[spotify] paused for ${Math.round(ms / 60_000)} min: ${blockReason}`);
+  throw new Error(`Spotify ${blockReason}`);
+}
+
 async function token(): Promise<string> {
   if (!config.spotify.enabled) throw new Error('Spotify not configured');
-  if (isBlocked()) throw new Error(`Spotify paused after a 403 until ${new Date(blockedUntil).toISOString()}: ${blockReason}`);
+  if (isBlocked()) throw new Error(`Spotify paused until ${new Date(blockedUntil).toISOString()}: ${blockReason}`);
   if (accessToken && Date.now() < expiresAt - 30_000) return accessToken;
   const basic = Buffer.from(`${config.spotify.clientId}:${config.spotify.clientSecret}`).toString('base64');
   const res = await fetchWithRetry(TOKEN_URL, {
@@ -31,6 +44,7 @@ async function token(): Promise<string> {
     },
     body: 'grant_type=client_credentials',
   });
+  if (res.status === 429) pauseForRateLimit(res);
   if (!res.ok) throw new Error(`Spotify token -> ${res.status}`);
   const j = (await res.json()) as { access_token: string; expires_in: number };
   accessToken = j.access_token;
@@ -52,6 +66,7 @@ async function sget<T>(pathname: string, params: Record<string, string> = {}): P
     console.warn(`[spotify] paused for ${BLOCK_COOLDOWN_MS / 60_000} min after a 403: ${blockReason}`);
     throw new Error(`Spotify blocked: ${blockReason}`);
   }
+  if (res.status === 429) pauseForRateLimit(res);
   if (!res.ok) throw new Error(`Spotify ${pathname} -> ${res.status}`);
   return (await res.json()) as T;
 }
