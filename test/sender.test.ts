@@ -85,3 +85,30 @@ test('item 12: retries stop after a bounded number of attempts', async () => {
   assert.equal(hook.requests.length, attempts);
   assert.equal(row(id)?.status, 'failed');
 });
+
+test('DISCORD_MENTION: everyone, here, a user ID or <@ID>; anything else is no ping', () => {
+  assert.deepEqual(sender.parseDiscordMention('everyone'), { text: '@everyone', allowed_mentions: { parse: ['everyone'] } });
+  assert.deepEqual(sender.parseDiscordMention('@here'), { text: '@here', allowed_mentions: { parse: ['everyone'] } });
+  assert.deepEqual(sender.parseDiscordMention(' 123456789012345678 '), { text: '<@123456789012345678>', allowed_mentions: { parse: [], users: ['123456789012345678'] } });
+  assert.equal(sender.parseDiscordMention('<@!123456789012345678>')?.text, '<@123456789012345678>');
+  assert.equal(sender.parseDiscordMention(''), null);
+  assert.equal(sender.parseDiscordMention('crea'), null);
+  assert.equal(sender.parseDiscordMention('12345'), null);
+});
+
+test('Discord payload: ping, "Listen here : <link>", and no ping from a title', () => {
+  const release = { display_title: 'Hi @everyone <@1> *bold*', release_date: '2026-12-17', image_url: null } as never;
+  const p = sender.buildDiscordPayload(release, 'Some_Artist', 'https://open.spotify.com/track/x', sender.parseDiscordMention('everyone')) as {
+    content: string; allowed_mentions: unknown; embeds: { url: string }[];
+  };
+  const [first, second] = p.content.split('\n');
+  assert.ok(first.startsWith('@everyone New release from Some\\_Artist: '));
+  assert.ok(first.includes('Hi \\@everyone \\<\\@1\\> \\*bold\\*'), first);
+  assert.equal(second, 'Listen here : <https://open.spotify.com/track/x>');
+  assert.deepEqual(p.allowed_mentions, { parse: ['everyone'] });
+  assert.equal(p.embeds[0].url, 'https://open.spotify.com/track/x');
+
+  const quiet = sender.buildDiscordPayload(release, 'A', null, null) as { content: string; allowed_mentions: unknown };
+  assert.equal(quiet.content.split('\n').length, 1, 'no link: no "Listen here" line');
+  assert.deepEqual(quiet.allowed_mentions, { parse: [] });
+});

@@ -76,6 +76,8 @@ export const config = {
   discord: {
     webhookUrl: env('DISCORD_WEBHOOK_URL'),
     enabled: !!env('DISCORD_WEBHOOK_URL'),
+    /** Who each alert pings: everyone, here, a Discord user ID, or '' for nobody. */
+    mention: env('DISCORD_MENTION'),
   },
 
   lastfm: {
