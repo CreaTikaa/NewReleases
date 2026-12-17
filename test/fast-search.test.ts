@@ -11,6 +11,7 @@ after(() => { globalThis.fetch = realFetch; });
 
 const calls: string[] = [];
 let mbDelayMs = 0;
+let mbArtistStatus = 200;
 const mbSentAt: number[] = [];
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
@@ -28,6 +29,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
     mbSentAt.push(Date.now());
     if (mbDelayMs) await new Promise((r) => setTimeout(r, mbDelayMs));
     if (u.pathname.endsWith('/label')) return json({ labels: [{ id: 'l1', name: 'Band Records' }] });
+    if (mbArtistStatus !== 200) return new Response('busy', { status: mbArtistStatus });
     return json({ artists: [{ id: 'mb1', name: 'Band' }] });
   }
   if (u.hostname === 'itunes.apple.com') return json({ results: [] });
@@ -62,9 +64,20 @@ test('Faster Search: a late MusicBrainz is left out, named, then served by searc
     const more = await searchMore('Slow Band', true);
     assert.equal(calls.filter((c) => c.includes('musicbrainz.org/ws/2/artist')).length, 0, 'reuses the pending artist call');
     assert.deepEqual(more.musicbrainz?.map((h) => h.id), ['mb1']);
-    assert.deepEqual(more.labels.map((l) => l.id), ['l1']);
+    assert.deepEqual(more.labels?.map((l) => l.id), ['l1']);
   } finally {
     mbDelayMs = 0;
+  }
+});
+
+test('searchMore: a failed MusicBrainz artist call comes back as null, labels still arrive', async () => {
+  mbArtistStatus = 404; // not retried by fetchWithRetry, unlike 503
+  try {
+    const more = await searchMore('Broken Band', true);
+    assert.equal(more.musicbrainz, null);
+    assert.deepEqual(more.labels?.map((l) => l.id), ['l1']);
+  } finally {
+    mbArtistStatus = 200;
   }
 });
 
@@ -72,7 +85,7 @@ test('searchMore without artists only searches labels', async () => {
   calls.length = 0;
   const more = await searchMore('Band', false);
   assert.equal(more.musicbrainz, undefined);
-  assert.deepEqual(more.labels.map((l) => l.id), ['l1']);
+  assert.deepEqual(more.labels?.map((l) => l.id), ['l1']);
   assert.equal(calls.filter((c) => c.includes('musicbrainz.org/ws/2/artist')).length, 0);
 });
 

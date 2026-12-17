@@ -1195,7 +1195,7 @@ async function loadDeferred(q, seq, first) {
     const mbHits = (r?.musicbrainz ?? []).map((h) => (h.image ? h : { ...h, image: dzImg.get(h.name.toLowerCase()) }));
     fill('#search-mb', r?.musicbrainz ? renderSection('MusicBrainz', 'mb', mbHits, mbMeta) : failed('mb', 'MusicBrainz'));
   }
-  fill('#search-labels', r ? renderSection('Labels', 'lb', r.labels ?? [], mbMeta) : failed('lb', 'Labels'));
+  fill('#search-labels', r?.labels ? renderSection('Labels', 'lb', r.labels, mbMeta) : failed('lb', 'Labels'));
 }
 
 function renderSearch(r) {

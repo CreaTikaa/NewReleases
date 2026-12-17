@@ -196,17 +196,25 @@ async function withSpotifyImages(hits: MbHit[], deadline: number): Promise<MbHit
 
 /**
  * The parts Faster Search leaves for later: labels, and the MusicBrainz
- * artists when they missed the deadline (`withArtists`).
+ * artists when they missed the deadline (`withArtists`). A part whose
+ * search failed comes back as null, so the page can say so for that part.
  */
-export async function searchMore(query: string, withArtists: boolean): Promise<Pick<ArtistSearchResult, 'labels'> & { musicbrainz?: MbHit[] }> {
-  const artists = withArtists
-    ? mbArtistSearch(query).then((hits) => withSpotifyImages(hits, Date.now() + 1500))
-    : undefined;
-  // Queued after the artist search, so MusicBrainz still gets one call at a time.
-  const labels = await mb.searchLabels(query, 6);
+export async function searchMore(query: string, withArtists: boolean): Promise<{
+  labels: ArtistSearchResult['labels'] | null;
+  musicbrainz?: MbHit[] | null;
+}> {
+  // Both are awaited together: a failure in one must not leave the other
+  // as an unhandled rejection. The label call queues behind the artist call
+  // in the MusicBrainz gate, so it still gets one call at a time.
+  const [artists, labels] = await Promise.allSettled([
+    withArtists ? mbArtistSearch(query).then((hits) => withSpotifyImages(hits, Date.now() + 1500)) : Promise.resolve(undefined),
+    mb.searchLabels(query, 6),
+  ]);
   return {
-    labels: labels.map((h) => ({ id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation })),
-    ...(artists ? { musicbrainz: await artists } : {}),
+    labels: labels.status === 'fulfilled'
+      ? labels.value.map((h) => ({ id: h.id, name: h.name, country: h.country, disambiguation: h.disambiguation }))
+      : null,
+    ...(withArtists ? { musicbrainz: artists.status === 'fulfilled' ? artists.value ?? null : null } : {}),
   };
 }
 
