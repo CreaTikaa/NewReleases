@@ -11,6 +11,7 @@ import { ingestEvidence } from './pipeline/ingest.js';
 import { dispatchPendingNotifications, baselineArtist } from './notifications/sender.js';
 import { linkArtistIfMissing } from './spotifyLinks.js';
 import { refreshArtistImage } from './artistImages.js';
+import { linkOtherSources, onlySpotify } from './sourceLinks.js';
 
 type Adapter = (a: ArtistRow) => Promise<RawEvidence[]>;
 
@@ -108,11 +109,28 @@ export function cadenceMultiplier(artistId: number): number {
 // Labels only make sense for sources that understand them.
 const LABEL_CAPABLE = new Set(['musicbrainz', 'rss']);
 
-async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult = 1): Promise<void> {
+/** What a source needs before it can check an artist. */
+const SOURCE_READY: Record<string, (a: ArtistRow) => boolean> = {
+  musicbrainz: (a) => !!a.musicbrainz_id,
+  itunes: (a) => !!a.itunes_artist_id,
+  spotify: (a) => config.spotify.enabled && !!a.spotify_id,
+  deezer: (a) => !!a.deezer_id,
+  rss: (a) => !!a.rss_url,
+};
+
+const SOURCE_LABEL: Record<string, string> = {
+  musicbrainz: 'MusicBrainz', itunes: 'iTunes', spotify: 'Spotify', deezer: 'Deezer', rss: 'RSS',
+};
+
+/** One source's part of a check. "skipped": the source has nothing to go on for this artist, or isn't due. */
+export interface SourceRun { source: string; status: 'ok' | 'error' | 'skipped'; error?: string }
+
+async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult = 1): Promise<SourceRun> {
+  const skipped: SourceRun = { source: name, status: 'skipped' };
   const a = adapters[name];
-  if (!a) return;
-  if (artist.entity_type === 'label' && !LABEL_CAPABLE.has(name)) return;
-  if (!shouldRun(name, artist.id, a.intervalMin * intervalMult)) return;
+  if (!a || !SOURCE_READY[name]?.(artist)) return skipped;
+  if (artist.entity_type === 'label' && !LABEL_CAPABLE.has(name)) return skipped;
+  if (!shouldRun(name, artist.id, a.intervalMin * intervalMult)) return skipped;
   try {
     const evidence = await a.fn(artist);
     if (evidence.length) {
@@ -121,9 +139,11 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
     }
     markRun(name, artist.id);
     recordHealth(name, true);
+    return { source: name, status: 'ok' };
   } catch (err) {
     console.warn(`[${name}] error for ${artist.canonical_name}:`, (err as Error).message);
     recordHealth(name, false, (err as Error).message);
+    return { source: name, status: 'error', error: (err as Error).message };
   }
 }
 
@@ -136,6 +156,10 @@ export async function runAllOnce(): Promise<void> {
   `).all() as ArtistRow[];
   for (const artist of artists) {
     const mult = cadenceMultiplier(artist.id);
+    // Spotify-only artists also get Deezer and iTunes once Spotify gave releases.
+    if ((await linkOtherSources(artist.id)).length) {
+      Object.assign(artist, db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id));
+    }
     for (const name of Object.keys(adapters)) {
       await runAdapterForArtist(name, artist, mult);
     }
@@ -151,18 +175,61 @@ export async function runAllOnce(): Promise<void> {
   if (sent) console.log(`[notify] sent ${sent} email(s)`);
 }
 
+/** What a per-artist "Check" did, for the line shown under the button. */
+export interface CheckReport {
+  linked: string[];
+  sources: SourceRun[];
+  newReleases: number;
+  /** Nothing but Spotify covers this artist (still true after the check). */
+  spotifyOnly: boolean;
+}
+
+const countReleases = (artistId: number) =>
+  (db.prepare('SELECT COUNT(*) AS n FROM releases WHERE artist_id = ?').get(artistId) as { n: number }).n;
+
 /** Force an immediate poll of one artist across all adapters (per-artist "Check now"). */
-export async function runArtistOnce(artistId: number): Promise<void> {
+export async function runArtistOnce(artistId: number): Promise<CheckReport | null> {
+  const linked = await linkOtherSources(artistId, { force: true });
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
-  if (!artist) return;
+  if (!artist) return null;
+  const before = countReleases(artistId);
   db.prepare("DELETE FROM adapter_state WHERE key LIKE 'lastrun:%:' || ?").run(String(artistId));
+  const sources: SourceRun[] = [];
   for (const name of Object.keys(adapters)) {
-    await runAdapterForArtist(name, artist, 1);
+    sources.push(await runAdapterForArtist(name, artist, 1));
   }
   baselineArtist(artist.id);
   await linkArtistIfMissing(artist.id, { force: true });
   await refreshArtistImage(artist.id);
   await dispatchPendingNotifications();
+  return { linked, sources, newReleases: countReleases(artistId) - before, spotifyOnly: onlySpotify(artist) };
+}
+
+const listOf = (names: string[]) => {
+  const l = names.map((n) => SOURCE_LABEL[n] ?? n);
+  return l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}` : l[0] ?? '';
+};
+
+/** One or two sentences on what a check did. */
+export function checkSummary(r: CheckReport): string {
+  const ok = r.sources.filter((s) => s.status === 'ok').map((s) => s.source);
+  const failed = r.sources.filter((s) => s.status === 'error');
+  const parts: string[] = [];
+  if (r.linked.length) parts.push(`Linked to ${listOf(r.linked)}.`);
+  if (ok.length) {
+    const n = r.newReleases;
+    parts.push(`Checked ${listOf(ok)}: ${n ? `${n} new release${n > 1 ? 's' : ''}` : 'nothing new'}.`);
+  }
+  for (const f of failed) {
+    const msg = (f.error ?? 'unknown error').replace(/\.$/, '');
+    parts.push(`${SOURCE_LABEL[f.source] ?? f.source} failed: ${msg.length > 160 ? `${msg.slice(0, 159)}…` : msg}.`);
+  }
+  if (!ok.length && !failed.length) {
+    parts.push('No source has an ID for this artist, so there is nothing to check.');
+  } else if (!ok.length && r.spotifyOnly) {
+    parts.push('Only Spotify knows this artist so far: Deezer and iTunes get linked once Spotify answers again.');
+  }
+  return parts.join(' ');
 }
 
 let tickRunning = false;
