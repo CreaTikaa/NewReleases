@@ -46,6 +46,9 @@ const state = {
   subs: [],
   selectedArtistId: null,
   chip: 'all',
+  // 'recent' = the Recent releases view (out lately, not listened yet).
+  view: 'all',
+  recentDays: [90, 30, 3].includes(Number(localStorage.getItem('recentDays'))) ? Number(localStorage.getItem('recentDays')) : 90,
   filter: '',
   artworkHidden: localStorage.getItem('hideArt') === '1',
   hideRemixes: localStorage.getItem('hideRemixes') === '1',
@@ -321,12 +324,14 @@ function installDragHandlers(list) {
 
 function selectArtist(id) {
   state.selectedArtistId = state.selectedArtistId === id ? null : id;
+  state.view = 'all';
+  $('#recent-row').classList.remove('active');
   // Update active class without full rerender so scroll position stays stable
   $$('#artist-nav .artist-row').forEach((el) => {
     const aid = el.dataset.artistId ? Number(el.dataset.artistId) : null;
     el.classList.toggle('active', aid === state.selectedArtistId);
   });
-  $('.all-row').classList.toggle('active', state.selectedArtistId === null);
+  $('.all-row[data-artist-id]').classList.toggle('active', state.selectedArtistId === null);
   updateFeedTitle();
   refreshReleases();
 }
@@ -336,16 +341,56 @@ $('#artist-filter').addEventListener('input', (e) => {
   renderArtistList();
 });
 
-$('.all-row').addEventListener('click', () => {
+$('.all-row[data-artist-id]').addEventListener('click', () => {
   state.selectedArtistId = null;
+  state.view = 'all';
   $$('#artist-nav .artist-row').forEach((el) => el.classList.remove('active'));
-  $('.all-row').classList.add('active');
+  $('.all-row[data-artist-id]').classList.add('active');
   updateFeedTitle();
   refreshReleases();
 });
 
+$('#recent-row').addEventListener('click', () => {
+  state.selectedArtistId = null;
+  state.view = 'recent';
+  $$('#artist-nav .artist-row').forEach((el) => el.classList.remove('active'));
+  $('#recent-row').classList.add('active');
+  updateFeedTitle();
+  refreshReleases();
+});
+
+// Recent releases: how far back it looks. Remembered in this browser.
+$$('#chips .range-chip').forEach((c) =>
+  c.addEventListener('click', () => {
+    state.recentDays = Number(c.dataset.range);
+    localStorage.setItem('recentDays', String(state.recentDays));
+    applyViewChips();
+    updateFeedTitle();
+    refreshReleases();
+    updateRecentCount();
+  }),
+);
+
+/** The Recent view swaps the filter chips for its range chips. */
+function applyViewChips() {
+  const recent = state.view === 'recent';
+  $$('#chips .chip[data-chip]').forEach((c) => c.classList.toggle('hidden', recent));
+  $$('#chips .range-chip').forEach((c) => {
+    c.classList.toggle('hidden', !recent);
+    c.classList.toggle('active', Number(c.dataset.range) === state.recentDays);
+  });
+}
+
+async function updateRecentCount() {
+  try {
+    const r = await api(`/releases/recent-count?days=${state.recentDays}`);
+    $('#recent-count').textContent = r.count;
+  } catch { /* keep the last count */ }
+}
+
 // ---- Main pane: feed ----
 function updateFeedTitle() {
+  applyViewChips();
   const cadenceEl = $('#feed-cadence');
   const notesEl = $('#feed-notes');
   const actionsEl = $('#artist-actions');
@@ -360,6 +405,12 @@ function updateFeedTitle() {
     actionsEl.classList.remove('hidden');
     $('#btn-artist-snooze').textContent = sub && isSnoozed(sub) ? 'Unsnooze' : 'Snooze';
     loadCadence(state.selectedArtistId);
+  } else if (state.view === 'recent') {
+    $('#feed-title').textContent = 'Recent releases';
+    $('#feed-sub').textContent = `Out in the last ${state.recentDays} days and not ticked as listened. Newest first.`;
+    cadenceEl.classList.add('hidden');
+    notesEl.classList.add('hidden');
+    actionsEl.classList.add('hidden');
   } else {
     $('#feed-title').textContent = 'All releases';
     $('#feed-sub').textContent = 'Newest first.';
@@ -398,13 +449,17 @@ async function loadCadence(artistId) {
 let releasesReq = 0;
 async function refreshReleases() {
   const params = new URLSearchParams();
-  if (state.selectedArtistId) params.set('artist_id', String(state.selectedArtistId));
-  if (state.chip === 'new') {
-    const d = new Date(Date.now() - 30 * 86400000);
-    params.set('since', d.toISOString().slice(0, 10));
+  if (state.view === 'recent') {
+    params.set('recent_days', String(state.recentDays));
+  } else {
+    if (state.selectedArtistId) params.set('artist_id', String(state.selectedArtistId));
+    if (state.chip === 'new') {
+      const d = new Date(Date.now() - 30 * 86400000);
+      params.set('since', d.toISOString().slice(0, 10));
+    }
+    if (state.chip === 'high') params.set('min_score', '0.8');
+    if (state.chip === 'later') params.set('listen_later', '1');
   }
-  if (state.chip === 'high') params.set('min_score', '0.8');
-  if (state.chip === 'later') params.set('listen_later', '1');
   if (state.previewsOnly) params.set('previews', '1');
   params.set('limit', '200');
 
@@ -447,6 +502,8 @@ function releaseRowEl(rel) {
     ? `<button class="play-btn" data-preview="${rel.id}" title="Play 30-second preview" aria-label="Play preview">${ICON_PLAY}</button>`
     : '';
   const laterOn = !!rel.listen_later_at;
+  const listened = !!rel.listened_at;
+  li.classList.toggle('is-listened', listened);
   li.innerHTML = `
     ${art}
     <div class="release-meta">
@@ -457,7 +514,13 @@ function releaseRowEl(rel) {
       </div>
       <div class="artist">${escapeHtml(rel.artist_name)}</div>
     </div>
-    <button class="later-btn ${laterOn ? 'on' : ''}" data-later="${rel.id}" title="${laterOn ? 'Remove from listen-later queue' : 'Add to listen-later queue'}">${laterOn ? '✓ Later' : '+ Later'}</button>
+    <div class="row-actions">
+      <button class="later-btn ${laterOn ? 'on' : ''}" data-later="${rel.id}" title="${laterOn ? 'Remove from listen-later queue' : 'Add to listen-later queue'}">${laterOn ? '✓ Later' : '+ Later'}</button>
+      <label class="listened-box" title="Tick once you've listened: it leaves Recent releases">
+        <input type="checkbox" data-listened="${rel.id}"${listened ? ' checked' : ''} />
+        Listened
+      </label>
+    </div>
     <span class="date${timing === 'undated' ? ' date-unknown' : ''}"${dateTitle ? ` title="${escapeHtml(dateTitle)}"` : ''}>${escapeHtml(dateStr)}</span>
     ${safeUrl(rel.canonical_url) ? `<a class="listen" href="${escapeHtml(safeUrl(rel.canonical_url))}" target="_blank" rel="noopener">Listen ↗</a>` : '<span></span>'}
   `;
@@ -495,7 +558,9 @@ function renderReleases(rows, withoutPreview = 0) {
       ].filter(Boolean).join(' + ');
       msg = `All ${totalBeforeFilter} release${totalBeforeFilter === 1 ? '' : 's'} hidden by the ${active} filter. <a href="#" data-clear="all">Clear filters</a>.`;
     } else {
-      msg = state.selectedArtistId
+      msg = state.view === 'recent'
+        ? `Nothing left to listen to from the last ${state.recentDays} days.`
+        : state.selectedArtistId
         ? 'No releases for this artist yet. Click <b>⟳ Check now</b> in the sidebar.'
         : state.subs.length
           ? 'No releases match the current filter.'
@@ -592,6 +657,36 @@ function renderReleases(rows, withoutPreview = 0) {
         state.previewsOnly = false; localStorage.setItem('previewsOnly', '0'); applyPreviewsChip();
       }
       refreshReleases();
+    }
+  });
+
+  // "Listened" box. In Recent releases a ticked row leaves the list; elsewhere
+  // it stays, greyed out.
+  ul.addEventListener('change', async (e) => {
+    const box = e.target.closest('[data-listened]');
+    if (!box) return;
+    const id = Number(box.dataset.listened);
+    const li = box.closest('.release-row');
+    box.disabled = true;
+    try {
+      const r = await api(`/releases/${id}/listened`, { method: 'POST', body: JSON.stringify({ listened: box.checked }) });
+      const rel = state.rowsById.get(id);
+      if (rel) rel.listened_at = r.listened_at;
+      li?.classList.toggle('is-listened', !!r.listened_at);
+      if (state.view === 'recent' && r.listened_at && li) {
+        state.visibleRows = state.visibleRows.filter((x) => x.id !== id);
+        li.classList.add('leaving');
+        setTimeout(() => {
+          li.remove();
+          if (!ul.querySelector('.release-row')) refreshReleases();
+        }, 250);
+      }
+      updateRecentCount();
+    } catch (err) {
+      box.checked = !box.checked; // the server did not take it
+      console.warn(err);
+    } finally {
+      box.disabled = false;
     }
   });
 
@@ -1594,6 +1689,7 @@ setInterval(async () => {
   if (isViewing() && !dialogOpen()) {
     await refreshSubs();
     await refreshReleases();
+    updateRecentCount();
   }
 }, 60_000);
 
@@ -1852,6 +1948,7 @@ async function handleShareTarget() {
   await refreshStatus();
   await refreshSubs();
   await refreshReleases();
+  updateRecentCount();
   await refreshUnseen();
   await handleShareTarget();
 })();
