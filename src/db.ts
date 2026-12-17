@@ -102,6 +102,8 @@ export function migrate(): void {
   ensureColumn('releases', 'image_url', 'TEXT');
   // Artist picture for the sidebar (Spotify, else Deezer): artistImages.ts.
   ensureColumn('artists', 'image_url', 'TEXT');
+  // Where image_url came from: spotify, deezer, wikidata, apple, bandcamp, site, or custom (set by the user).
+  ensureColumn('artists', 'image_source', 'TEXT');
   ensureColumn('releases', 'preview_url', 'TEXT');
   ensureColumn('artists', 'deezer_id', 'TEXT');
   ensureColumn('artists', 'bandcamp_subdomain', 'TEXT');

@@ -31,6 +31,7 @@ export interface ArtistRow {
   itunes_artist_id: string | null;
   deezer_id: string | null;
   image_url?: string | null;
+  image_source?: string | null;
   bandcamp_subdomain: string | null;
   official_site_url: string | null;
   rss_url: string | null;
