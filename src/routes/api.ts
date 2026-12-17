@@ -362,7 +362,7 @@ api.get('/subscriptions', (_req, res) => {
            a.deezer_id, a.bandcamp_subdomain, a.official_site_url, a.rss_url,
            a.pinned_at, a.sort_position, a.hidden_at,
            a.snoozed_until, a.notes, a.entity_type,
-           a.verification_status, a.verification_note,
+           a.verification_status, a.verification_note, a.image_url,
            s.mode, s.min_confidence,
            (SELECT COUNT(*) FROM releases r
               WHERE r.artist_id = a.id AND r.state IN ('notified','pending')) AS release_count,
