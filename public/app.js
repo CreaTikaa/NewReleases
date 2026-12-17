@@ -203,6 +203,7 @@ function renderArtistList() {
     row.innerHTML = `
       <span class="drag-handle" title="Drag to pin / reorder">⋮⋮</span>
       <button class="pin-btn ${isPinned ? 'is-pinned' : ''}" data-pin="${s.artist_id}" title="${isPinned ? 'Unpin from top' : 'Pin to top'}">${isPinned ? '★' : '☆'}</button>
+      <img class="artist-pic" src="${safeUrl(s.image_url) || letterArtUrl(s.canonical_name)}" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" />
       <span class="artist-name" ${s.notes ? `title="${escapeHtml(s.notes)}"` : ''}>${escapeHtml(s.canonical_name)}</span>
       ${s.entity_type === 'label' ? '<span class="label-badge" title="Record label">label</span>' : ''}
       ${isSnoozed(s) ? `<span class="snooze-badge" title="Notifications snoozed until ${escapeHtml(String(s.snoozed_until).slice(0, 10))}">💤</span>` : ''}
@@ -217,6 +218,14 @@ function renderArtistList() {
     });
     list.appendChild(row);
   }
+
+  // A picture that fails to load falls back to the letter avatar.
+  list.querySelectorAll('img.artist-pic').forEach((img) =>
+    img.addEventListener('error', () => {
+      const sub = state.subs.find((x) => x.artist_id === Number(img.closest('.artist-row')?.dataset.artistId));
+      img.src = letterArtUrl(sub?.canonical_name);
+    }, { once: true }),
+  );
 
   // Pin / unpin clicks
   list.querySelectorAll('[data-pin]').forEach((b) =>

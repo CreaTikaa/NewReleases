@@ -104,6 +104,15 @@ button {
   padding: 4px 8px 8px;
 }
 
+/* Artist picture (Spotify, else Deezer, else a letter avatar). */
+.artist-pic {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--bg-soft);
+}
 .artist-row {
   width: 100%;
   display: flex;
