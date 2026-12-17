@@ -1,4 +1,8 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import {
+  CUSTOM_IMAGE_MAX_BYTES, IMAGE_MIME_TYPES, customImageFile, imageMime, removeCustomImageFile,
+  resetArtistImage, saveCustomImage, setCustomImageUrl,
+} from '../artistImages.js';
 import { z } from 'zod';
 import { db } from '../db.js';
 import { config } from '../config.js';
@@ -353,7 +357,55 @@ api.delete('/subscriptions/:artistId', (req, res) => {
   if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
   db.prepare('DELETE FROM subscriptions WHERE artist_id = ?').run(id);
   db.prepare('DELETE FROM artists WHERE id = ?').run(id);
+  removeCustomImageFile(id);
   res.json({ ok: true });
+});
+
+// --- Artist pictures set by the user --------------------------------------------
+// POST with an image body (PNG, JPEG, GIF, WebP, up to 5 MB) uploads one; POST
+// with JSON {url} uses an image link instead; DELETE goes back to the automatic
+// picture. Either way the weekly check leaves a custom picture alone.
+const rawImage = express.raw({ type: IMAGE_MIME_TYPES, limit: CUSTOM_IMAGE_MAX_BYTES });
+const artistIdParam = (raw: string): number | null => {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 && db.prepare('SELECT 1 FROM artists WHERE id = ?').get(id) ? id : null;
+};
+
+api.post('/artists/:id/image', (req, res, next) => {
+  rawImage(req, res, (err?: unknown) => {
+    if (!err) return next();
+    const status = (err as { status?: number }).status ?? 400;
+    res.status(status).json({ error: status === 413 ? 'Image is larger than 5 MB' : 'Bad upload' });
+  });
+}, (req, res) => {
+  const id = artistIdParam(req.params.id);
+  if (!id) return res.status(404).json({ error: 'not found' });
+  try {
+    if (Buffer.isBuffer(req.body)) return res.json({ ok: true, image_url: saveCustomImage(id, req.body) });
+    const parsed = z.object({ url: z.string().min(1).max(2000) }).safeParse(req.body ?? {});
+    if (!parsed.success) return res.status(400).json({ error: 'Send an image (PNG, JPEG, GIF or WebP) or {"url": "https://..."}' });
+    res.json({ ok: true, image_url: setCustomImageUrl(id, parsed.data.url) });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+api.delete('/artists/:id/image', async (req, res) => {
+  const id = artistIdParam(req.params.id);
+  if (!id) return res.status(404).json({ error: 'not found' });
+  res.json({ ok: true, image_url: await resetArtistImage(id) });
+});
+
+api.get('/artists/:id/image', (req, res) => {
+  const id = Number(req.params.id);
+  const f = Number.isInteger(id) && id > 0 ? customImageFile(id) : null;
+  if (!f) return res.status(404).end();
+  res.setHeader('Content-Type', imageMime(f.ext));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'");
+  // The URL changes (?v=) with every upload.
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.sendFile(f.file);
 });
 
 api.get('/subscriptions', (_req, res) => {
@@ -362,7 +414,7 @@ api.get('/subscriptions', (_req, res) => {
            a.deezer_id, a.bandcamp_subdomain, a.official_site_url, a.rss_url,
            a.pinned_at, a.sort_position, a.hidden_at,
            a.snoozed_until, a.notes, a.entity_type,
-           a.verification_status, a.verification_note, a.image_url,
+           a.verification_status, a.verification_note, a.image_url, a.image_source,
            s.mode, s.min_confidence,
            (SELECT COUNT(*) FROM releases r
               WHERE r.artist_id = a.id AND r.state IN ('notified','pending')) AS release_count,
