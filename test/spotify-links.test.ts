@@ -251,3 +251,98 @@ test('linkMissingSpotifyArtists: a failed catalog fetch undoes the link', async 
     albumsFail = false;
   }
 });
+
+test('parseSpotifyArtistId: URL, intl URL, URI and bare ID; anything else is refused', () => {
+  const id = '4Z8W4fKeB5YxbusRsdQVPb';
+  assert.equal(links.parseSpotifyArtistId(`https://open.spotify.com/artist/${id}?si=abc`), id);
+  assert.equal(links.parseSpotifyArtistId(`https://open.spotify.com/intl-fr/artist/${id}`), id);
+  assert.equal(links.parseSpotifyArtistId(`spotify:artist:${id}`), id);
+  assert.equal(links.parseSpotifyArtistId(id), id);
+  assert.equal(links.parseSpotifyArtistId('https://open.spotify.com/album/4Z8W4fKeB5YxbusRsdQVPb'), null);
+  assert.equal(links.parseSpotifyArtistId('https://evil.example/artist/4Z8W4fKeB5YxbusRsdQVPb'), null);
+});
+
+test('same-name Spotify artists: the one sharing titles with known releases wins; a tie stays unlinked', async () => {
+  const echo = addArtist('Echo');
+  addRelease(echo, 'Known Song');
+  const tie = addArtist('Mirror');
+  addRelease(tie, 'Nothing In Common');
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.pathname === '/v1/search' && u.searchParams.get('type') === 'artist') {
+      const q = u.searchParams.get('q');
+      const items = q === 'Echo'
+        ? [{ id: 'echo-1', name: 'Echo' }, { id: 'echo-2', name: 'ECHO' }]
+        : [{ id: 'mirror-1', name: 'Mirror' }, { id: 'mirror-2', name: 'Mirror' }];
+      return json({ artists: { items } });
+    }
+    const m = /\/v1\/artists\/([^/]+)\/albums$/.exec(u.pathname);
+    if (m) {
+      const name = m[1] === 'echo-2' ? 'Known Song' : `Other ${m[1]} ${u.searchParams.get('include_groups')}`;
+      return json({ items: [{ id: `${m[1]}-${u.searchParams.get('include_groups')}`, name, album_type: 'single', total_tracks: 1, release_date: '2020-01-01' }] });
+    }
+    return realFetchMock(input);
+  }) as typeof fetch;
+
+  assert.equal(await links.linkArtistIfMissing(echo), 'linked');
+  assert.equal((db.prepare('SELECT spotify_id FROM artists WHERE id = ?').get(echo) as { spotify_id: string }).spotify_id, 'echo-2');
+  assert.equal(await links.linkArtistIfMissing(tie), 'ambiguous');
+  assert.equal(await links.linkArtistIfMissing(tie), 'waiting', 'ambiguous names wait a day before the next try');
+  globalThis.fetch = realFetchMock;
+});
+
+test('same-name Spotify artists: Japanese titles only count as shared when they are the same', async () => {
+  const id = addArtist('Haru');
+  addRelease(id, '雪');
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(id) as Parameters<typeof links.findSpotifyArtist>[0];
+  const catalogs: Record<string, string> = { 'haru-1': '夏', 'haru-2': '雪' };
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.pathname === '/v1/search') return json({ artists: { items: Object.keys(catalogs).map((h) => ({ id: h, name: 'Haru' })) } });
+    const m = /\/v1\/artists\/([^/]+)\/albums$/.exec(u.pathname);
+    if (m) return json({ items: [{ id: m[1], name: catalogs[m[1]], album_type: 'single', total_tracks: 1, release_date: '2020-01-01' }] });
+    return realFetchMock(input);
+  }) as typeof fetch;
+  try {
+    const match = await links.findSpotifyArtist(artist);
+    assert.equal(match.status === 'found' && match.spotifyId, 'haru-2');
+    catalogs['haru-2'] = '秋';
+    assert.equal((await links.findSpotifyArtist(artist)).status, 'ambiguous');
+  } finally {
+    globalThis.fetch = realFetchMock;
+    db.prepare(`UPDATE artists SET status = 'inactive' WHERE id = ?`).run(id);
+  }
+});
+
+test('linkArtistIfMissing waits for the first poll, and retries an unmatched artist only after the delay', async () => {
+  const fresh = addArtist('Brand New');
+  db.prepare('UPDATE artists SET notify_baseline_at = NULL WHERE id = ?').run(fresh);
+  calls.length = 0;
+  assert.equal(await links.linkArtistIfMissing(fresh), 'waiting');
+  assert.equal(calls.length, 0, 'no Spotify request before the first poll');
+
+  db.prepare(`UPDATE artists SET notify_baseline_at = datetime('now') WHERE id = ?`).run(fresh);
+  searchItems = { artists: [] };
+  assert.equal(await links.linkArtistIfMissing(fresh), 'none');
+  assert.equal(await links.linkArtistIfMissing(fresh), 'waiting');
+  assert.equal(await links.linkArtistIfMissing(fresh, { force: true }), 'none', '"Check now" skips the delay');
+  searchItems = {};
+});
+
+test('an artist the name search misses is found through the artists credited on its known titles', async () => {
+  const small = addArtist('Vanès');
+  addRelease(small, 'You & Me');
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.pathname === '/v1/search' && u.searchParams.get('type') === 'artist') {
+      return json({ artists: { items: [{ id: 'famous', name: 'Vanessa' }] } });
+    }
+    if (u.pathname === '/v1/search') {
+      return json({ tracks: { items: [track('You & Me', 'https://open.spotify.com/track/ym', [{ id: 'vanes-id', name: 'VANÈS' }, { id: 'feat', name: 'Guest' }])] }, albums: { items: [] } });
+    }
+    return realFetchMock(input);
+  }) as typeof fetch;
+  assert.equal(await links.linkArtistIfMissing(small), 'linked');
+  assert.equal((db.prepare('SELECT spotify_id FROM artists WHERE id = ?').get(small) as { spotify_id: string }).spotify_id, 'vanes-id');
+  globalThis.fetch = realFetchMock;
+});
