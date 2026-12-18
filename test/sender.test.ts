@@ -27,7 +27,8 @@ function addRelease(artistId: number, title: string, score: number): number {
   return Number(r.lastInsertRowid);
 }
 
-const sentTitles = () => hook.requests.map((r) => JSON.parse(r.body).embeds[0].title as string);
+const sentTitles = () => hook.requests.map((r) =>
+  (JSON.parse(r.body).embeds[0].description as string).split('\n')[0].replace(/^New release from .*?: /, ''));
 const row = (releaseId: number) => db.prepare(`SELECT * FROM notifications WHERE release_id = ? AND channel = 'discord'`).get(releaseId) as
   { status: string; attempt_count: number; last_attempt_at: string } | undefined;
 
@@ -84,4 +85,33 @@ test('item 12: retries stop after a bounded number of attempts', async () => {
   assert.ok(attempts >= 2 && attempts <= 5, `attempts=${attempts}`);
   assert.equal(hook.requests.length, attempts);
   assert.equal(row(id)?.status, 'failed');
+});
+
+test('DISCORD_MENTION: everyone, here, a user ID or <@ID>; anything else is no ping', () => {
+  assert.deepEqual(sender.parseDiscordMention('everyone'), { text: '@everyone', allowed_mentions: { parse: ['everyone'] } });
+  assert.deepEqual(sender.parseDiscordMention('@here'), { text: '@here', allowed_mentions: { parse: ['everyone'] } });
+  assert.deepEqual(sender.parseDiscordMention(' 123456789012345678 '), { text: '<@123456789012345678>', allowed_mentions: { parse: [], users: ['123456789012345678'] } });
+  assert.equal(sender.parseDiscordMention('<@!123456789012345678>')?.text, '<@123456789012345678>');
+  assert.equal(sender.parseDiscordMention(''), null);
+  assert.equal(sender.parseDiscordMention('crea'), null);
+  assert.equal(sender.parseDiscordMention('12345'), null);
+});
+
+test('Discord payload: sentence and "Listen here" link in the embed, ping in the text, no ping from a title', () => {
+  const release = { display_title: 'Hi @everyone <@1> *bold*', release_date: '2026-12-17', image_url: null } as never;
+  const p = sender.buildDiscordPayload(release, 'Some_Artist', 'https://open.spotify.com/search/a%20b (c)', sender.parseDiscordMention('everyone')) as {
+    content: string; allowed_mentions: unknown; embeds: { description: string; title?: string; url?: string }[];
+  };
+  assert.equal(p.content, '@everyone', 'only the ping in the message text');
+  const [sentence, blank, link] = p.embeds[0].description.split('\n');
+  assert.equal(sentence, 'New release from **Some\\_Artist**: Hi \\@everyone \\<\\@1\\> \\*bold\\*');
+  assert.equal(blank, '');
+  assert.equal(link, '**[Listen here](https://open.spotify.com/search/a%20b%20%28c%29)**');
+  assert.equal(p.embeds[0].title, undefined);
+  assert.deepEqual(p.allowed_mentions, { parse: ['everyone'] });
+
+  const quiet = sender.buildDiscordPayload(release, 'A', null, null) as { content?: string; allowed_mentions: unknown; embeds: { description: string }[] };
+  assert.equal('content' in quiet, false, 'no ping: no message text');
+  assert.equal(quiet.embeds[0].description.split('\n').length, 1, 'no link: no "Listen here" line');
+  assert.deepEqual(quiet.allowed_mentions, { parse: [] });
 });

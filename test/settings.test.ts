@@ -52,3 +52,12 @@ test('item 3: artist URLs must be http or https', async () => {
   const res2 = await post('/subscriptions', { canonical_name: 'Evil', rss_url: 'file:///etc/passwd' });
   assert.equal(res2.status, 400);
 });
+
+test('DISCORD_MENTION: everyone or a user ID saves; anything else is refused', async () => {
+  assert.equal((await post('/settings', { DISCORD_MENTION: 'crea' })).status, 400);
+  assert.notEqual(readEnv().DISCORD_MENTION, 'crea');
+  assert.equal((await post('/settings', { DISCORD_MENTION: '123456789012345678' })).status, 200);
+  assert.equal((await post('/settings', { DISCORD_MENTION: 'everyone' })).status, 200);
+  assert.equal(readEnv().DISCORD_MENTION, 'everyone');
+  assert.equal((await post('/settings', { DISCORD_MENTION: '' })).status, 200);
+});
