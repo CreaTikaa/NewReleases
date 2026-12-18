@@ -104,8 +104,6 @@ export function pickReleaseMatch(
 const RETRY_MS = 60 * 60_000;
 /** No match, or several and none clearly right: again after a day, since each try takes several requests of a small quota. */
 const NO_MATCH_RETRY_MS = 24 * 60 * 60_000;
-/** Same-name candidates whose catalogs are compared. */
-const MAX_CANDIDATES = 5;
 
 const nextTryKey = (artistId: number) => `spotifylink:next:${artistId}`;
 
@@ -116,64 +114,58 @@ function setState(key: string, value: string): void {
   ).run(key, value);
 }
 
-type RawEvidenceList = Awaited<ReturnType<typeof spotify.fetchEvidenceForArtist>>;
-
 export type SpotifyArtistMatch =
-  | { status: 'found'; spotifyId: string; evidence?: RawEvidenceList }
+  | { status: 'found'; spotifyId: string }
   | { status: 'none' }
   | { status: 'ambiguous'; candidates: number };
 
+/** Titles searched to tell same-name artists apart, or to find one the name search misses. */
+const TITLES_SEARCHED = 4;
+
+/** For each Spotify artist with this name: how many of `titles` a release search credits to it. */
+async function creditedOn(artist: ArtistRow, titles: string[]): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  for (const title of titles) {
+    const ids = new Set<string>();
+    for (const hit of await spotify.searchRelease(artist.canonical_name, title)) {
+      if (!sameTitle(hit.name, title)) continue;
+      for (const a of hit.artists) if (sameArtistName(a.name, artist.canonical_name)) ids.add(a.id);
+    }
+    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
- * The Spotify artist for `artist`, by exact name (sameArtistName): from
- * Spotify's artist search, or else from the artists credited on its newest
- * known titles. IDs another artist already holds are left out. When several Spotify artists
- * share the name, the one whose catalog has the most titles in common with the
- * releases already found for `artist` wins, if it has at least one and no
- * other candidate ties it.
+ * The Spotify artist for `artist`, by exact name (sameArtistName). When the
+ * artist search gives several, or none (it often misses small artists behind
+ * famous near-namesakes: "VANÈS" returns only Vanessas), the newest known
+ * titles are searched, and the same-name artist credited on the most of them
+ * wins, if no other ties it. IDs another artist already holds are left out.
+ * Only searches are used: the quota for artists' albums is needed for polling.
  */
 export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtistMatch> {
-  const held = db.prepare('SELECT 1 FROM artists WHERE spotify_id = ? AND id != ?');
-  let hits: { id: string; name: string }[] = (await spotify.searchArtists(artist.canonical_name, 10))
-    .filter((h) => sameArtistName(h.name, artist.canonical_name) && !held.get(h.id, artist.id));
-  if (hits.length === 0) {
-    // Spotify's artist search often misses small artists behind famous
-    // near-namesakes ("VANÈS" returns only Vanessas). Their tracks still turn
-    // up: search the newest known titles and take the same-name artists
-    // credited on them.
-    const titles = (db.prepare(`
-      SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'
-      ORDER BY COALESCE(release_date, first_seen_at) DESC LIMIT 3
-    `).all(artist.id) as { display_title: string }[]).map((r) => r.display_title);
-    const found = new Map<string, string>();
-    for (const t of titles) {
-      for (const hit of await spotify.searchRelease(artist.canonical_name, t)) {
-        for (const a of hit.artists) {
-          if (sameArtistName(a.name, artist.canonical_name) && !held.get(a.id, artist.id)) found.set(a.id, a.name);
-        }
-      }
-    }
-    hits = [...found].map(([id, name]) => ({ id, name }));
-  }
-  if (hits.length === 0) return { status: 'none' };
+  const isHeld = db.prepare('SELECT 1 FROM artists WHERE spotify_id = ? AND id != ?');
+  const hits = (await spotify.searchArtists(artist.canonical_name, 10))
+    .filter((h) => sameArtistName(h.name, artist.canonical_name) && !isHeld.get(h.id, artist.id));
   if (hits.length === 1) return { status: 'found', spotifyId: hits[0].id };
 
-  const known = new Set((db.prepare(
-    `SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
-  ).all(artist.id) as { display_title: string }[]).map((r) => titleKey(r.display_title)));
-  if (known.size === 0) return { status: 'ambiguous', candidates: hits.length };
-
-  const scored: { id: string; overlap: number; evidence: RawEvidenceList }[] = [];
-  for (const h of hits.slice(0, MAX_CANDIDATES)) {
-    const evidence = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: h.id });
-    const titles = new Set(evidence.map((e) => titleKey(e.raw_title)));
-    scored.push({ id: h.id, overlap: [...titles].filter((t) => known.has(t)).length, evidence });
+  const titles = new Map<string, string>();
+  for (const r of db.prepare(`
+    SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'
+    ORDER BY COALESCE(release_date, first_seen_at) DESC
+  `).all(artist.id) as { display_title: string }[]) {
+    const key = titleKey(r.display_title);
+    if (!titles.has(key)) titles.set(key, r.display_title);
+    if (titles.size === TITLES_SEARCHED) break;
   }
-  scored.sort((a, b) => b.overlap - a.overlap);
-  const [best, second] = scored;
-  if (best.overlap >= 1 && best.overlap > (second?.overlap ?? 0)) {
-    return { status: 'found', spotifyId: best.id, evidence: best.evidence };
-  }
-  return { status: 'ambiguous', candidates: hits.length };
+  const ranked = [...await creditedOn(artist, [...titles.values()])]
+    .filter(([id]) => !isHeld.get(id, artist.id))
+    .sort((a, b) => b[1] - a[1]);
+  const [best, second] = ranked;
+  if (best && best[1] > (second?.[1] ?? 0)) return { status: 'found', spotifyId: best[0] };
+  const candidates = Math.max(hits.length, ranked.length);
+  return candidates ? { status: 'ambiguous', candidates } : { status: 'none' };
 }
 
 /**
@@ -185,7 +177,7 @@ export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtis
  * failed because Spotify is paused: then the link is kept, and the scheduler
  * fetches the catalog later and mutes it (isFirstCatalog).
  */
-export async function linkArtistToSpotify(artistId: number, spotifyId: string, evidence?: RawEvidenceList): Promise<void> {
+export async function linkArtistToSpotify(artistId: number, spotifyId: string): Promise<void> {
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
   if (!artist) throw new Error('artist not found');
   const holder = db.prepare('SELECT canonical_name FROM artists WHERE spotify_id = ? AND id != ?')
@@ -196,17 +188,15 @@ export async function linkArtistToSpotify(artistId: number, spotifyId: string, e
   setState(lastRunKey, String(Date.now()));
   const previous = artist.spotify_id;
   db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(spotifyId, artistId);
-  let catalog = evidence;
-  if (!catalog) {
-    try {
-      catalog = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: spotifyId });
-    } catch (err) {
-      db.prepare('DELETE FROM adapter_state WHERE key = ?').run(lastRunKey);
-      const firstLink = !db.prepare(`SELECT 1 FROM evidence WHERE artist_id = ? AND source_type = 'spotify'`).get(artistId);
-      if (firstLink && !spotify.isAvailable('albums')) return;
-      db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(previous, artistId);
-      throw err;
-    }
+  let catalog;
+  try {
+    catalog = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: spotifyId });
+  } catch (err) {
+    db.prepare('DELETE FROM adapter_state WHERE key = ?').run(lastRunKey);
+    const firstLink = !db.prepare(`SELECT 1 FROM evidence WHERE artist_id = ? AND source_type = 'spotify'`).get(artistId);
+    if (firstLink && !spotify.isAvailable('albums')) return;
+    db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(previous, artistId);
+    throw err;
   }
   // No await between these: a notification dispatch cannot run in between.
   ingestEvidence(catalog);
@@ -240,7 +230,7 @@ export async function linkArtistIfMissing(
   try {
     const match = await findSpotifyArtist(artist);
     if (match.status === 'found') {
-      await linkArtistToSpotify(artistId, match.spotifyId, match.evidence);
+      await linkArtistToSpotify(artistId, match.spotifyId);
       console.log(`[spotify] linked ${artist.canonical_name} to Spotify artist ${match.spotifyId}`);
       return 'linked';
     }
