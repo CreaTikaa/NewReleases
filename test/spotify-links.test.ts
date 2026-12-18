@@ -324,6 +324,8 @@ test('linkArtistIfMissing waits for the first poll, and retries an unmatched art
   db.prepare(`UPDATE artists SET notify_baseline_at = datetime('now') WHERE id = ?`).run(fresh);
   searchItems = { artists: [] };
   assert.equal(await links.linkArtistIfMissing(fresh), 'none');
+  const next = db.prepare('SELECT value FROM adapter_state WHERE key = ?').get(`spotifylink:next:${fresh}`) as { value: string };
+  assert.ok(Number(next.value) - Date.now() > 23 * 60 * 60_000, 'no match: next try in a day');
   assert.equal(await links.linkArtistIfMissing(fresh), 'waiting');
   assert.equal(await links.linkArtistIfMissing(fresh, { force: true }), 'none', '"Check now" skips the delay');
   searchItems = {};
