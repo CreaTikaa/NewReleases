@@ -5,6 +5,7 @@ import { useTempEnv } from './helpers.js';
 useTempEnv({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
 const { db } = await import('../src/db.js');
 const links = await import('../src/spotifyLinks.js');
+const { sameArtistName, sameTitle } = await import('../src/util.js');
 
 const realFetch = globalThis.fetch;
 after(() => { globalThis.fetch = realFetch; });
@@ -64,6 +65,47 @@ test('pickReleaseMatch: same title and artist only; songs prefer tracks, singles
   assert.equal(links.pickReleaseMatch(hits, 'Song', 'Band', 'a1', 'song')?.url, 'T');
   assert.equal(links.pickReleaseMatch(hits, 'Song', 'Band', 'nope', 'song'), null, 'artist ID known: names are not enough');
   assert.equal(links.pickReleaseMatch(hits, 'Other Song', 'Band', null, 'song'), null);
+});
+
+test('sameTitle and sameArtistName: letters of every script count', () => {
+  for (const [a, b] of [
+    ['うっせぇわ', '踊'],
+    ['か', 'が'],
+    ['花 (English Ver.)', '雪 (English Ver.)'],
+    ['÷', '×'],
+    ['Песня', 'Другая'],
+    ['Song', '歌'],
+  ]) assert.equal(sameTitle(a, b), false, `${a} / ${b}`);
+  for (const [a, b] of [
+    ['うっせぇわ', 'うっせぇわ'],
+    ['ギラギラ', 'ｷﾞﾗｷﾞﾗ'], // half-width
+    ['踊 (feat. 初音ミク)', '踊'],
+    ['新時代 [feat. X]', '新時代'],
+    ['Déjà Vu!', 'deja vu'],
+    ['Don’t – Stop', "Don't - Stop (Official Music Video)"],
+    ['Love ❤️', 'Love ❤'],
+    ['÷', '÷'],
+  ]) assert.equal(sameTitle(a, b), true, `${a} / ${b}`);
+  assert.equal(sameArtistName('米津玄師', '宇多田ヒカル'), false);
+  assert.equal(sameArtistName('米津玄師', '米津玄師'), true);
+  assert.equal(sameArtistName('VANÈS', 'Vanes'), true);
+  assert.equal(sameArtistName('!!!', '???'), false);
+});
+
+test('resolveListenUrl: another song with a Japanese title is not a match', async () => {
+  const a = addArtist('Ado', 'ado1');
+  const deezer = 'https://www.deezer.com/track/77';
+  const rel = addRelease(a, 'うっせぇわ', 'song', deezer);
+  const ado = [{ id: 'ado1', name: 'Ado' }];
+  const other = track('踊', 'https://open.spotify.com/track/wrong', ado);
+  try {
+    searchItems = { tracks: [other] };
+    assert.deepEqual(await links.resolveListenUrl(rel), { url: deezer, exact: false });
+    searchItems = { tracks: [other, track('うっせぇわ', 'https://open.spotify.com/track/right', ado)] };
+    assert.deepEqual(await links.resolveListenUrl(rel), { url: 'https://open.spotify.com/track/right', exact: true });
+  } finally {
+    searchItems = {};
+  }
 });
 
 test('resolveListenUrl: exact match is saved and reused; no match gives an unsaved Spotify search', async () => {
@@ -171,6 +213,22 @@ test('linkMissingSpotifyArtists: one exact name links, its catalog is muted; amb
   }
   const lastRun = db.prepare(`SELECT value FROM adapter_state WHERE key = ?`).get(`lastrun:spotify:${solo}`);
   assert.ok(lastRun, 'the scheduler will not poll Spotify for it right away');
+});
+
+test('linkMissingSpotifyArtists: a different Japanese name is not a match', async () => {
+  const artist = addArtist('米津玄師');
+  searchItems = { artists: [{ id: 'sp-other', name: '宇多田ヒカル' }] };
+  const before = globalThis.fetch;
+  globalThis.fetch = realFetchMock;
+  try {
+    assert.ok((await links.linkMissingSpotifyArtists()).skipped.includes('米津玄師'));
+    const row = db.prepare('SELECT spotify_id FROM artists WHERE id = ?').get(artist) as { spotify_id: string | null };
+    assert.equal(row.spotify_id, null);
+  } finally {
+    searchItems = {};
+    globalThis.fetch = before;
+    db.prepare(`UPDATE artists SET status = 'inactive' WHERE id = ?`).run(artist);
+  }
 });
 
 test('linkMissingSpotifyArtists: a failed catalog fetch undoes the link', async () => {

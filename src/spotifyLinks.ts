@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { normalizeArtistName, normalizeTitle, safeHttpUrl } from './util.js';
+import { safeHttpUrl, sameArtistName, sameTitle } from './util.js';
 import * as spotify from './adapters/spotify.js';
 import { ingestEvidence } from './pipeline/ingest.js';
 import { baselineArtist } from './notifications/sender.js';
@@ -75,7 +75,7 @@ export async function resolveListenUrl(releaseId: number): Promise<{ url: string
 }
 
 /**
- * Same title (after normalizeTitle) and same artist. Songs prefer a track,
+ * Same title (sameTitle) and same artist. Songs prefer a track,
  * singles and albums prefer an album of that type, then any match.
  */
 export function pickReleaseMatch(
@@ -85,10 +85,8 @@ export function pickReleaseMatch(
   artistSpotifyId: string | null,
   kind: string,
 ): spotify.SpotifyReleaseHit | null {
-  const wantTitle = normalizeTitle(title);
-  const wantArtist = normalizeArtistName(artistName);
-  const same = hits.filter((h) => normalizeTitle(h.name) === wantTitle && h.artists.some((a) =>
-    artistSpotifyId ? a.id === artistSpotifyId : normalizeArtistName(a.name) === wantArtist));
+  const same = hits.filter((h) => sameTitle(h.name, title) && h.artists.some((a) =>
+    artistSpotifyId ? a.id === artistSpotifyId : sameArtistName(a.name, artistName)));
   const rank = (h: spotify.SpotifyReleaseHit): number => {
     if (kind === 'song') return h.type === 'track' ? 0 : 1;
     if (kind === 'single' || kind === 'album' || kind === 'compilation') {
@@ -120,9 +118,8 @@ export async function linkMissingSpotifyArtists(): Promise<{ linked: string[]; s
   `).all() as ArtistRow[];
   for (const artist of artists) {
     try {
-      const want = normalizeArtistName(artist.canonical_name);
       const hits = (await spotify.searchArtists(artist.canonical_name, 10))
-        .filter((h) => normalizeArtistName(h.name) === want);
+        .filter((h) => sameArtistName(h.name, artist.canonical_name));
       const taken = hits.length === 1
         && db.prepare('SELECT 1 FROM artists WHERE spotify_id = ?').get(hits[0].id);
       if (hits.length !== 1 || taken) {
