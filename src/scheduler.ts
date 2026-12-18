@@ -11,7 +11,7 @@ import { ingestEvidence } from './pipeline/ingest.js';
 import { dispatchPendingNotifications, baselineArtist } from './notifications/sender.js';
 import { linkArtistIfMissing } from './spotifyLinks.js';
 import { refreshArtistImage } from './artistImages.js';
-import { linkOtherSources, linkWithoutTitles, onlySpotify } from './sourceLinks.js';
+import { knownTitles, linkOtherSources, linkWithoutTitles, onlySpotify } from './sourceLinks.js';
 
 type Adapter = (a: ArtistRow) => Promise<RawEvidence[]>;
 
@@ -36,16 +36,14 @@ function setState(key: string, value: number): void {
 }
 
 /**
- * Minutes between two polls of a source for an artist. Spotify gives a personal
- * app a small daily quota, and every poll costs two requests. Deezer and iTunes
- * have no such limit, so when one of them covers the artist Spotify is asked
- * once a day.
+ * Minutes between two polls of a source. Spotify gives a personal app a small
+ * daily quota for these requests (two per poll), so it is asked at most once a
+ * day, whatever the setting; Deezer and iTunes, linked to every artist they
+ * know, catch new releases in between.
  */
-const SPOTIFY_COVERED_MIN = 24 * 60;
-export function pollInterval(source: string, artist: ArtistRow, baseMin: number, mult: number): number {
-  const min = baseMin * mult;
-  const covered = !!artist.deezer_id || !!artist.itunes_artist_id;
-  return source === 'spotify' && covered ? Math.max(min, SPOTIFY_COVERED_MIN) : min;
+const SPOTIFY_MIN = 24 * 60;
+export function pollInterval(source: string, baseMin: number, mult: number): number {
+  return source === 'spotify' ? Math.max(baseMin, SPOTIFY_MIN) : baseMin * mult;
 }
 
 function shouldRun(adapter: string, artistId: number, intervalMin: number): boolean {
@@ -153,7 +151,7 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
   const a = adapters[name];
   if (!a || !SOURCE_READY[name]?.(artist)) return skipped;
   if (artist.entity_type === 'label' && !LABEL_CAPABLE.has(name)) return skipped;
-  if (!shouldRun(name, artist.id, pollInterval(name, artist, a.intervalMin, intervalMult))) return skipped;
+  if (!shouldRun(name, artist.id, pollInterval(name, a.intervalMin, intervalMult))) return skipped;
   try {
     const evidence = await a.fn(artist);
     if (evidence.length) {
@@ -179,22 +177,27 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
 }
 
 /**
- * Link, then poll every source for one artist. Artists with neither Deezer nor
- * iTunes get them from the releases already known; when Spotify fails before giving
- * any, from what Deezer and iTunes have in common, and the new links are
- * polled in the same pass. `artist` is updated with the new IDs.
+ * Link, then poll every source for one artist. The sources an artist lacks are
+ * found from its known releases: for one just followed, those its first polls
+ * gave. When Spotify fails before giving any, Deezer and iTunes are found from
+ * what they have in common. New links are polled in the same pass. `artist` is
+ * updated with the new IDs.
  */
 async function syncArtist(
   artist: ArtistRow, intervalMult: number, opts: { force?: boolean } = {},
 ): Promise<{ linked: string[]; sources: SourceRun[] }> {
   const reload = () => Object.assign(artist, db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id));
-  let linked = await linkOtherSources(artist.id, opts);
+  const isNew = !knownTitles(artist.id).length;
+  let linked = isNew ? [] : await linkOtherSources(artist.id, opts);
   if (linked.length) reload();
   let sources: SourceRun[] = [];
   for (const name of Object.keys(adapters)) sources.push(await runAdapterForArtist(name, artist, intervalMult));
 
-  if (!linked.length && sources.some((s) => s.source === 'spotify' && s.status === 'error')) {
-    linked = await linkWithoutTitles(artist.id, opts);
+  if (isNew) {
+    linked = await linkOtherSources(artist.id, opts);
+    if (!linked.length && sources.some((s) => s.source === 'spotify' && s.status === 'error')) {
+      linked = await linkWithoutTitles(artist.id, opts);
+    }
     if (linked.length) {
       reload();
       const runs = new Map<string, SourceRun>();

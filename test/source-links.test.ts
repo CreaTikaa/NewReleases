@@ -136,13 +136,11 @@ test('an artist that only has MusicBrainz besides Spotify is linked too; one wit
   db.prepare('UPDATE artists SET deezer_id = NULL, itunes_artist_id = NULL WHERE id = ?').run(a);
 });
 
-test('pollInterval: Spotify once a day when Deezer or iTunes covers the artist', () => {
-  const of = (ids: object) => ({ deezer_id: null, itunes_artist_id: null, ...ids }) as Parameters<typeof scheduler.pollInterval>[1];
-  assert.equal(scheduler.pollInterval('spotify', of({}), 120, 1), 120);
-  assert.equal(scheduler.pollInterval('spotify', of({ deezer_id: '1' }), 120, 1), 1440);
-  assert.equal(scheduler.pollInterval('spotify', of({ itunes_artist_id: '1' }), 120, 4), 1440);
-  assert.equal(scheduler.pollInterval('spotify', of({ deezer_id: '1' }), 2000, 1), 2000, 'a longer setting is kept');
-  assert.equal(scheduler.pollInterval('deezer', of({ deezer_id: '1' }), 60, 2), 120);
+test('pollInterval: Spotify at most once a day, the others as set', () => {
+  assert.equal(scheduler.pollInterval('spotify', 120, 1), 1440, 'an older .env still says 120');
+  assert.equal(scheduler.pollInterval('spotify', 1440, 4), 1440);
+  assert.equal(scheduler.pollInterval('spotify', 2000, 1), 2000);
+  assert.equal(scheduler.pollInterval('deezer', 60, 2), 120);
 });
 
 test('checkSummary: nothing to check, and the Spotify-only hint', () => {
@@ -304,4 +302,53 @@ test('when Spotify works, an artist without releases is not linked by name alone
   assert.deepEqual(r?.linked, []);
   assert.equal(artist(id).deezer_id, null);
   spotifyUp = false;
+});
+
+// --- Follow from one source, get them all ---------------------------------------
+
+test('followed from Deezer: one pass adds Spotify, iTunes and MusicBrainz, also without album quota, and nothing old alerts', async () => {
+  const before = globalThis.fetch;
+  let albumQuota = false;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'api.spotify.com') {
+      if (u.pathname === '/v1/search') return json({ artists: { items: [{ id: 'sp-lune', name: 'Lune' }] } });
+      if (!u.pathname.endsWith('/albums')) return json({ id: 'sp-lune', name: 'Lune' });
+      if (!albumQuota) {
+        return new Response(JSON.stringify({ error: { reason: 'QUOTA_EXCEEDED' } }), { status: 429, headers: { 'Retry-After': '7200' } });
+      }
+    }
+    if (u.hostname === 'musicbrainz.org') {
+      if (u.pathname.endsWith('/artist')) return json({ artists: [{ id: 'mb-lune', name: 'Lune' }, { id: 'mb-other', name: 'Lune' }] });
+      const own = u.toString().includes('mb-lune');
+      const groups = (own ? ['Nuit', 'Jour'] : ['Autre']).map((title, i) => ({ id: `rg-${own}-${i}`, title, 'primary-type': 'Single', 'first-release-date': '2019-05-03' }));
+      return json({ 'release-groups': groups, 'release-group-count': groups.length });
+    }
+    return lune(input);
+  }) as typeof fetch;
+  const realNow = Date.now;
+  spotifyUp = true;
+  deezerDown = false;
+  db.prepare('UPDATE artists SET deezer_id = NULL, itunes_artist_id = NULL, musicbrainz_id = NULL').run();
+  db.prepare(`UPDATE artists SET spotify_id = NULL, status = 'inactive'`).run();
+  db.prepare('DELETE FROM evidence').run();
+  try {
+    const id = addArtist('Lune', { deezer_id: '31' });
+    follow(id);
+    const report = await scheduler.runArtistOnce(id);
+    assert.deepEqual(report?.linked, ['itunes', 'musicbrainz']);
+    const a = artist(id);
+    assert.deepEqual([a.spotify_id, a.deezer_id, a.itunes_artist_id, a.musicbrainz_id], ['sp-lune', '31', '41', 'mb-lune']);
+    assert.deepEqual(wouldAlert(id), []);
+
+    // The album quota comes back: Spotify's old catalog arrives, muted.
+    albumQuota = true;
+    Date.now = () => realNow() + 3 * 3600_000;
+    await scheduler.runArtistOnce(id);
+    assert.ok(db.prepare(`SELECT 1 FROM evidence WHERE artist_id = ? AND source_type = 'spotify'`).get(id), 'catalog read');
+    assert.deepEqual(wouldAlert(id), []);
+  } finally {
+    Date.now = realNow;
+    globalThis.fetch = before;
+  }
 });

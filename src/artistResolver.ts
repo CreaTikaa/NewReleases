@@ -67,7 +67,7 @@ export function parseDirectLookup(input: string): ParsedLookup | null {
 export async function searchAll(query: string, opts: { fast?: boolean } = {}): Promise<ArtistSearchResult> {
   const r = await runSearch(query, opts);
   // Read after the search, which may be what used up the quota.
-  const until = spotify.pausedUntil();
+  const until = spotify.pausedUntil(parseDirectLookup(query) ? 'artists' : 'search');
   if (until && !r.spotify.length) r.spotify_paused_until = until;
   return r;
 }

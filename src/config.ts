@@ -68,7 +68,7 @@ export const config = {
   poll: {
     rssMin: envNum('POLL_RSS_MIN', 30),
     musicbrainzMin: envNum('POLL_MUSICBRAINZ_MIN', 360),
-    spotifyMin: envNum('POLL_SPOTIFY_MIN', 120),
+    spotifyMin: envNum('POLL_SPOTIFY_MIN', 1440),
     itunesMin: envNum('POLL_ITUNES_MIN', 60),
     deezerMin: envNum('POLL_DEEZER_MIN', 60),
   },

@@ -65,7 +65,7 @@ export function appleSquare(url: string): string {
 const SOURCES: { source: ImageSource; find: (a: ArtistRow) => Promise<string | null> }[] = [
   {
     source: 'spotify',
-    find: async (a) => (a.spotify_id && spotify.isAvailable()
+    find: async (a) => (a.spotify_id && spotify.isAvailable('artists')
       ? pickArtistImage((await spotify.getArtist(a.spotify_id))?.images)
       : null),
   },
@@ -162,7 +162,7 @@ export async function refreshArtistImage(artistId: number, opts: { force?: boole
   const row = db.prepare('SELECT value FROM adapter_state WHERE key = ?').get(stateKey(artistId)) as { value: string } | undefined;
   let prev: ImageState | null = null;
   try { prev = row ? JSON.parse(row.value) as ImageState : null; } catch { prev = null; }
-  const newSpotifyId = !!artist.spotify_id && spotify.isAvailable() && prev?.spotifyId !== artist.spotify_id;
+  const newSpotifyId = !!artist.spotify_id && spotify.isAvailable('artists') && prev?.spotifyId !== artist.spotify_id;
   const due = !prev || Date.now() - prev.at >= (prev.source ? REFRESH_MS : RETRY_MS);
   if (!opts.force && !due && !newSpotifyId) return false;
 

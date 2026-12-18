@@ -1,19 +1,19 @@
 import { db } from './db.js';
-import { normalizeArtistName, normalizeTitle } from './util.js';
+import { sameArtistName, titleKey as anyTitleKey } from './util.js';
 import * as deezer from './adapters/deezer.js';
 import * as itunes from './adapters/itunes.js';
+import * as mb from './adapters/musicbrainz.js';
 import { refreshArtistImage } from './artistImages.js';
 import type { ArtistRow } from './types.js';
 
 /**
- * Artists followed from a Spotify search have a Spotify ID and nothing else.
- * When Spotify is down or rate-limited, nothing checks them: no releases, no
- * picture, and "Check" does nothing. Here they get a Deezer and an iTunes ID,
- * found by name and confirmed by release titles, so the other sources cover
- * them too. So do artists that only have MusicBrainz besides Spotify: with an
- * hourly source, Spotify is polled once a day, which its quota requires (see
- * pollInterval). The titles are the ones already known, or, for an artist followed
- * while Spotify is down, the ones Deezer and iTunes have in common.
+ * An artist is followed from one source, but every source should check it:
+ * Deezer and iTunes do so every hour, while Spotify's quota allows about one
+ * check a day (pollInterval). Here an artist gets the Deezer, iTunes and
+ * MusicBrainz IDs it lacks, found by name and confirmed by release titles. The
+ * titles are the ones already known, or, for an artist followed while Spotify
+ * is down, the ones Deezer and iTunes have in common. Spotify itself is linked
+ * by spotifyLinks.ts.
  */
 
 /** Tried again a day later when nothing was found. */
@@ -25,7 +25,7 @@ export interface SourceCandidate { id: string; name: string; titles: string[] }
 
 /** iTunes names singles and EPs "Title - Single" / "Title - EP". */
 function titleKey(title: string): string {
-  return normalizeTitle(title.replace(/\s+-\s+(single|ep)\s*$/i, ''));
+  return anyTitleKey(title.replace(/\s+-\s+(single|ep)\s*$/i, ''));
 }
 
 /**
@@ -34,12 +34,11 @@ function titleKey(title: string): string {
  * both qualify are ambiguous: null.
  */
 export function pickSameArtist(name: string, knownTitles: string[], candidates: SourceCandidate[]): string | null {
-  const wantName = normalizeArtistName(name);
   const known = new Set(knownTitles.map(titleKey).filter(Boolean));
   if (!known.size) return null;
   const need = Math.min(2, known.size);
   const matches = candidates.filter((c) => {
-    if (normalizeArtistName(c.name) !== wantName) return false;
+    if (!sameArtistName(c.name, name)) return false;
     const shared = new Set(c.titles.map(titleKey).filter((t) => known.has(t)));
     return shared.size >= need;
   });
@@ -54,10 +53,7 @@ export function pickSameArtist(name: string, knownTitles: string[], candidates: 
 export function pickMutualMatch(
   name: string, deezerHits: SourceCandidate[], itunesHits: SourceCandidate[],
 ): { deezer: string; itunes: string } | null {
-  const want = normalizeArtistName(name);
-  // A name with no Latin letters or digits normalizes to '' and would equal any other such name.
-  if (!want) return null;
-  const same = (l: SourceCandidate[]) => l.filter((c) => normalizeArtistName(c.name) === want);
+  const same = (l: SourceCandidate[]) => l.filter((c) => sameArtistName(c.name, name));
   const [dz, it] = [same(deezerHits), same(itunesHits)];
   if (dz.length !== 1 || it.length !== 1) return null;
   const known = new Set(dz[0].titles.map(titleKey).filter(Boolean));
@@ -71,31 +67,35 @@ export function onlySpotify(a: ArtistRow): boolean {
     && !a.musicbrainz_id && !a.rss_url;
 }
 
-/** On Spotify, but neither Deezer nor iTunes (the sources polled hourly) covers it. */
-function lacksHourlySource(a: ArtistRow): boolean {
-  return a.entity_type === 'artist' && !!a.spotify_id && !a.deezer_id && !a.itunes_artist_id;
-}
-
 async function deezerCandidates(name: string): Promise<SourceCandidate[]> {
-  const want = normalizeArtistName(name);
   const hits = (await deezer.searchArtists(name, 10))
-    .filter((h) => normalizeArtistName(h.name) === want).slice(0, MAX_CANDIDATES);
+    .filter((h) => sameArtistName(h.name, name)).slice(0, MAX_CANDIDATES);
   const out: SourceCandidate[] = [];
   for (const h of hits) out.push({ id: String(h.id), name: h.name, titles: await deezer.getAlbumTitles(String(h.id)) });
   return out;
 }
 
 async function itunesCandidates(name: string): Promise<SourceCandidate[]> {
-  const want = normalizeArtistName(name);
   const hits = (await itunes.searchArtists(name, 10))
-    .filter((h) => normalizeArtistName(h.artistName) === want).slice(0, MAX_CANDIDATES);
+    .filter((h) => sameArtistName(h.artistName, name)).slice(0, MAX_CANDIDATES);
   const out: SourceCandidate[] = [];
   for (const h of hits) out.push({ id: String(h.artistId), name: h.artistName, titles: await itunes.getAlbumTitles(String(h.artistId)) });
   return out;
 }
 
-const FIELD = { deezer: 'deezer_id', itunes: 'itunes_artist_id' } as const;
+async function musicbrainzCandidates(name: string): Promise<SourceCandidate[]> {
+  const hits = (await mb.searchArtists(name, 10))
+    .filter((h) => sameArtistName(h.name, name)).slice(0, MAX_CANDIDATES);
+  const out: SourceCandidate[] = [];
+  for (const h of hits) out.push({ id: h.id, name: h.name, titles: (await mb.listReleaseGroups(h.id)).map((g) => g.title) });
+  return out;
+}
+
+const FIELD = { deezer: 'deezer_id', itunes: 'itunes_artist_id', musicbrainz: 'musicbrainz_id' } as const;
 type LinkSource = keyof typeof FIELD;
+const CANDIDATES: Record<LinkSource, (name: string) => Promise<SourceCandidate[]>> = {
+  deezer: deezerCandidates, itunes: itunesCandidates, musicbrainz: musicbrainzCandidates,
+};
 
 /** True, and the try is recorded, unless the last one was less than a day ago. */
 function claimTry(key: string, force: boolean | undefined): boolean {
@@ -108,10 +108,9 @@ function claimTry(key: string, force: boolean | undefined): boolean {
   return true;
 }
 
-function knownTitles(artistId: number): string[] {
-  return (db.prepare(
-    `SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
-  ).all(artistId) as { display_title: string }[]).map((r) => r.display_title);
+/** Discarded releases count: they are the artist's too, only not shown. */
+export function knownTitles(artistId: number): string[] {
+  return (db.prepare('SELECT display_title FROM releases WHERE artist_id = ?').all(artistId) as { display_title: string }[]).map((r) => r.display_title);
 }
 
 /** Save a source ID. False when another followed artist already uses it (UNIQUE column). */
@@ -129,21 +128,22 @@ function saveLink(artist: ArtistRow, source: LinkSource, id: string): boolean {
 }
 
 /**
- * Link an artist that has neither to Deezer and iTunes, confirmed by the releases
- * Spotify or MusicBrainz already gave; without any, it does nothing (see linkWithoutTitles).
- * At most once a day per artist unless `force`. Refreshes the picture after a
- * link. Returns the sources linked.
+ * Link an artist to the sources it lacks, confirmed by the releases already
+ * known; without any, it does nothing (see linkWithoutTitles). At most once a
+ * day per artist unless `force`. Refreshes the picture after a link. Returns
+ * the sources linked.
  */
 export async function linkOtherSources(artistId: number, opts: { force?: boolean } = {}): Promise<string[]> {
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
-  if (!artist || !lacksHourlySource(artist)) return [];
+  if (!artist || artist.entity_type !== 'artist') return [];
+  const missing = (Object.keys(FIELD) as LinkSource[]).filter((source) => !artist[FIELD[source]]);
   const titles = knownTitles(artistId);
-  if (!titles.length || !claimTry(`sourcelink:${artistId}`, opts.force)) return [];
+  if (!missing.length || !titles.length || !claimTry(`sourcelink:${artistId}`, opts.force)) return [];
 
   const linked: string[] = [];
-  for (const [source, find] of [['deezer', deezerCandidates], ['itunes', itunesCandidates]] as const) {
+  for (const source of missing) {
     try {
-      const id = pickSameArtist(artist.canonical_name, titles, await find(artist.canonical_name));
+      const id = pickSameArtist(artist.canonical_name, titles, await CANDIDATES[source](artist.canonical_name));
       if (id && saveLink(artist, source, id)) linked.push(source);
     } catch (err) {
       console.warn(`[links] ${artist.canonical_name} (${source}):`, (err as Error).message);
