@@ -62,7 +62,7 @@ export async function resolveListenUrl(releaseId: number): Promise<{ url: string
   `).get(releaseId) as { source_url: string } | undefined;
   if (ev && safeHttpUrl(ev.source_url)) return save(ev.source_url);
 
-  if (spotify.isAvailable()) {
+  if (spotify.isAvailable('search')) {
     try {
       const hits = await withTimeout(spotify.searchRelease(rel.artist_name, rel.display_title), searchTimeoutMs);
       const match = pickReleaseMatch(hits, rel.display_title, rel.artist_name, rel.artist_spotify_id, rel.release_kind);
@@ -181,7 +181,9 @@ export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtis
  * catalog like a new artist's (baselineArtist), so its older releases never
  * go out as notifications. The artist's Spotify poll is marked as run before
  * the ID is saved, so the scheduler can't poll it (and notify) meanwhile. If
- * the catalog fetch fails, the link is undone and the error thrown.
+ * the catalog fetch fails, the link is undone and the error thrown, unless it
+ * failed because Spotify is paused: then the link is kept, and the scheduler
+ * fetches the catalog later and mutes it (isFirstCatalog).
  */
 export async function linkArtistToSpotify(artistId: number, spotifyId: string, evidence?: RawEvidenceList): Promise<void> {
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
@@ -199,8 +201,10 @@ export async function linkArtistToSpotify(artistId: number, spotifyId: string, e
     try {
       catalog = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: spotifyId });
     } catch (err) {
-      db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(previous, artistId);
       db.prepare('DELETE FROM adapter_state WHERE key = ?').run(lastRunKey);
+      const firstLink = !db.prepare(`SELECT 1 FROM evidence WHERE artist_id = ? AND source_type = 'spotify'`).get(artistId);
+      if (firstLink && !spotify.isAvailable('albums')) return;
+      db.prepare('UPDATE artists SET spotify_id = ? WHERE id = ?').run(previous, artistId);
       throw err;
     }
   }
@@ -227,7 +231,7 @@ export async function linkArtistIfMissing(
 ): Promise<'linked' | 'none' | 'ambiguous' | 'waiting' | 'error'> {
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
   if (!artist || artist.spotify_id || artist.status !== 'active' || artist.entity_type === 'label') return 'waiting';
-  if (!artist.notify_baseline_at || !spotify.isAvailable() || linking.has(artistId)) return 'waiting';
+  if (!artist.notify_baseline_at || !spotify.isAvailable('search') || linking.has(artistId)) return 'waiting';
   if (!opts.force) {
     const next = db.prepare('SELECT value FROM adapter_state WHERE key = ?').get(nextTryKey(artistId)) as { value: string } | undefined;
     if (next && Number(next.value) > Date.now()) return 'waiting';

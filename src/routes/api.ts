@@ -947,7 +947,7 @@ api.post('/artists/:id/spotify', async (req, res) => {
   const spotifyId = parseSpotifyArtistId(parsed.data.url);
   if (!spotifyId) return res.status(400).json({ error: 'Not a Spotify artist link (open.spotify.com/artist/…)' });
   if (!db.prepare('SELECT 1 FROM artists WHERE id = ?').get(id)) return res.status(404).json({ error: 'not found' });
-  if (!spotify.isAvailable()) return res.status(503).json({ error: 'Spotify is not configured or paused' });
+  if (!spotify.isAvailable('artists')) return res.status(503).json({ error: 'Spotify is not configured or paused' });
   const sp = await spotify.getArtist(spotifyId);
   if (!sp) return res.status(404).json({ error: 'Spotify has no artist with that ID' });
   try {

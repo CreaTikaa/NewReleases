@@ -4,7 +4,7 @@ import { useTempEnv } from './helpers.js';
 
 useTempEnv({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
 const { searchAll, searchMore, parseDirectLookup, FAST_SEARCH_BUDGET_MS } = await import('../src/artistResolver.js');
-const { blockedReason, parsePlaylistId } = await import('../src/adapters/spotify.js');
+const { blockedReason, isAvailable, parsePlaylistId } = await import('../src/adapters/spotify.js');
 const mbAdapter = await import('../src/adapters/musicbrainz.js');
 
 const realFetch = globalThis.fetch;
@@ -155,7 +155,8 @@ test('Spotify quota used up: the search says until when, and a pasted link still
   assert.equal(r.deezer.length, 1, 'the other sources still answer');
   const wait = Date.parse(r.spotify_paused_until ?? '') - Date.now();
   assert.ok(wait > 7190_000 && wait <= 7200_000, `paused for ${wait} ms`);
-  assert.match(blockedReason(), /quota/);
+  assert.match(blockedReason('search'), /quota/);
+  assert.equal(isAvailable('artists'), true, 'only searches are paused');
 
   calls.length = 0;
   const found = await searchAll(link);
@@ -164,7 +165,10 @@ test('Spotify quota used up: the search says until when, and a pasted link still
     url: 'https://open.spotify.com/artist/1McMsnEElThX1knmY4oliG', popularity: undefined,
   }]);
   assert.equal(found.spotify_paused_until, undefined);
-  assert.equal(calls.filter((c) => c.includes('api.spotify.com')).length, 0, 'nothing sent to the API while paused');
+  assert.equal(calls.filter((c) => c.includes('api.spotify.com')).length, 1, 'artist lookups have their own quota: one try');
+  calls.length = 0;
+  assert.equal((await searchAll(link)).spotify.length, 1);
+  assert.equal(calls.filter((c) => c.includes('api.spotify.com')).length, 0, 'then nothing while that one is paused too');
 
   const unknown = await searchAll('https://open.spotify.com/artist/doesnotexist');
   assert.deepEqual(unknown.spotify, []);

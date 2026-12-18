@@ -15,33 +15,60 @@ const BLOCK_COOLDOWN_MS = 60 * 60_000;
 // Spotify asks (Retry-After), between 1 minute and 24 hours.
 const RATE_LIMIT_MIN_MS = 60_000;
 const RATE_LIMIT_MAX_MS = 24 * 60 * 60_000;
-let blockedUntil = 0;
-let blockReason = '';
 
-function isBlocked(): boolean { return Date.now() < blockedUntil; }
-export function isAvailable(): boolean { return config.spotify.enabled && !isBlocked(); }
-/** When Spotify is asked again (ISO), or null when it isn't paused. */
-export function pausedUntil(): string | null {
-  return config.spotify.enabled && isBlocked() ? new Date(blockedUntil).toISOString() : null;
+/**
+ * Spotify counts its quota per group of endpoints: polling can use up the one
+ * for artists' albums while search still answers. So QUOTA_EXCEEDED pauses only
+ * the kind of request that got it. A 403 or a plain rate limit pauses 'all'.
+ */
+export type SpotifyRequest = 'search' | 'albums' | 'artists' | 'other';
+const pauses = new Map<SpotifyRequest | 'all', { until: number; reason: string }>();
+
+function requestKind(pathname: string): SpotifyRequest {
+  if (pathname === '/search') return 'search';
+  if (/^\/artists\/[^/]+\/albums$/.test(pathname)) return 'albums';
+  return pathname.startsWith('/artists') ? 'artists' : 'other';
 }
-export function blockedReason(): string { return isBlocked() ? blockReason : ''; }
 
-async function pauseForRateLimit(res: Response): Promise<never> {
-  // QUOTA_EXCEEDED: the app's request quota is used up, which lasts hours. No
-  // reason: too many requests at once.
+/** The pause that stops this kind of request; without a kind, any pause. */
+function activePause(kind?: SpotifyRequest): { until: number; reason: string } | null {
+  const keys = kind ? ['all', kind] as const : [...pauses.keys()];
+  const active = keys.map((k) => pauses.get(k)).filter((p) => !!p && Date.now() < p.until) as { until: number; reason: string }[];
+  return active.sort((a, b) => b.until - a.until)[0] ?? null;
+}
+
+/** Spotify is configured and not paused: for this kind of request, or at all. */
+export function isAvailable(kind?: SpotifyRequest): boolean { return config.spotify.enabled && !activePause(kind); }
+/** When Spotify is asked again (ISO), or null when it isn't paused. */
+export function pausedUntil(kind?: SpotifyRequest): string | null {
+  const p = config.spotify.enabled ? activePause(kind) : null;
+  return p ? new Date(p.until).toISOString() : null;
+}
+export function blockedReason(kind?: SpotifyRequest): string { return activePause(kind)?.reason ?? ''; }
+
+function pause(kind: SpotifyRequest | 'all', ms: number, reason: string): void {
+  pauses.set(kind, { until: Date.now() + ms, reason });
+  console.warn(`[spotify] ${kind === 'all' ? '' : `${kind} requests `}paused for ${Math.round(ms / 60_000)} min: ${reason}`);
+}
+
+async function pauseForRateLimit(res: Response, kind: SpotifyRequest | 'all'): Promise<never> {
   const body = await res.json().catch(() => null) as { error?: { reason?: unknown } } | null;
-  const kind = body?.error?.reason === 'QUOTA_EXCEEDED' ? 'request quota used up' : 'rate limited';
+  const quota = body?.error?.reason === 'QUOTA_EXCEEDED';
   const retryAfter = Number(res.headers.get('retry-after'));
   const ms = Math.min(RATE_LIMIT_MAX_MS, Math.max(RATE_LIMIT_MIN_MS, Number.isFinite(retryAfter) ? retryAfter * 1000 : 0));
-  blockedUntil = Date.now() + ms;
-  blockReason = `${kind} (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
-  console.warn(`[spotify] paused for ${Math.round(ms / 60_000)} min: ${blockReason}`);
-  throw new Error(`Spotify ${blockReason}`);
+  const reason = `${quota ? `request quota used up for ${kind}` : 'rate limited'} (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
+  pause(quota ? kind : 'all', ms, reason);
+  throw new Error(`Spotify ${reason}`);
+}
+
+function assertNotPaused(kind?: SpotifyRequest): void {
+  const p = kind ? activePause(kind) : pauses.get('all');
+  if (p && Date.now() < p.until) throw new Error(`Spotify paused until ${new Date(p.until).toISOString()}: ${p.reason}`);
 }
 
 async function token(): Promise<string> {
   if (!config.spotify.enabled) throw new Error('Spotify not configured');
-  if (isBlocked()) throw new Error(`Spotify paused until ${new Date(blockedUntil).toISOString()}: ${blockReason}`);
+  assertNotPaused();
   if (accessToken && Date.now() < expiresAt - 30_000) return accessToken;
   const basic = Buffer.from(`${config.spotify.clientId}:${config.spotify.clientSecret}`).toString('base64');
   const res = await fetchWithRetry(TOKEN_URL, {
@@ -52,7 +79,7 @@ async function token(): Promise<string> {
     },
     body: 'grant_type=client_credentials',
   });
-  if (res.status === 429) await pauseForRateLimit(res);
+  if (res.status === 429) await pauseForRateLimit(res, 'all');
   if (!res.ok) throw new Error(`Spotify token -> ${res.status}`);
   const j = (await res.json()) as { access_token: string; expires_in: number };
   accessToken = j.access_token;
@@ -61,6 +88,8 @@ async function token(): Promise<string> {
 }
 
 async function sget<T>(pathname: string, params: Record<string, string> = {}): Promise<T> {
+  const kind = requestKind(pathname);
+  assertNotPaused(kind);
   const t = await token();
   const url = new URL(`${API}${pathname}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
@@ -69,12 +98,11 @@ async function sget<T>(pathname: string, params: Record<string, string> = {}): P
   });
   if (res.status === 403) {
     const body = await res.text().catch(() => '');
-    blockedUntil = Date.now() + BLOCK_COOLDOWN_MS;
-    blockReason = body.slice(0, 200) || '403 Forbidden';
-    console.warn(`[spotify] paused for ${BLOCK_COOLDOWN_MS / 60_000} min after a 403: ${blockReason}`);
-    throw new Error(`Spotify blocked: ${blockReason}`);
+    const reason = body.slice(0, 200) || '403 Forbidden';
+    pause('all', BLOCK_COOLDOWN_MS, reason);
+    throw new Error(`Spotify blocked: ${reason}`);
   }
-  if (res.status === 429) await pauseForRateLimit(res);
+  if (res.status === 429) await pauseForRateLimit(res, kind);
   if (!res.ok) throw new Error(`Spotify ${pathname} -> ${res.status}`);
   return (await res.json()) as T;
 }

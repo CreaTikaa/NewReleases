@@ -1666,7 +1666,7 @@ const LABELS = {
   DISCORD_MENTION: 'Discord ping: everyone, here or a user ID (empty: none)',
   POLL_RSS_MIN: 'RSS poll (min)',
   POLL_MUSICBRAINZ_MIN: 'MusicBrainz poll (min)',
-  POLL_SPOTIFY_MIN: 'Spotify poll (min)',
+  POLL_SPOTIFY_MIN: 'Spotify poll (min, 1440 or more)',
   POLL_ITUNES_MIN: 'iTunes poll (min)',
   POLL_DEEZER_MIN: 'Deezer poll (min)',
   DEFAULT_MIN_CONFIDENCE: 'Default min confidence',
@@ -2088,7 +2088,7 @@ $('#open-stats').addEventListener('click', async () => {
             <td class="err" title="${escapeHtml(a.last_error || '')}">${a.last_error ? escapeHtml(String(a.last_error).slice(0, 60)) : '-'}</td>
           </tr>`).join('')}
       </table>
-      ${h.spotify_configured && !h.spotify_available ? `<p class="muted small">⚠ Spotify is configured but blocked: ${escapeHtml(h.spotify_blocked_reason || 'unknown')}</p>` : ''}
+      ${h.spotify_configured && !h.spotify_available ? `<p class="muted small">⚠ Spotify is paused, fully or in part: ${escapeHtml(h.spotify_blocked_reason || 'unknown')}</p>` : ''}
     `;
   } catch (err) {
     body.innerHTML = `<p class="muted" style="padding:8px">Failed: ${escapeHtml(err.message)}</p>`;

@@ -59,3 +59,28 @@ test('artist albums: one request per group, limit 10, results merged without dup
   // The mock answers the same release to both requests: it must appear once.
   assert.equal(ev.length, 1);
 });
+
+test('a used-up quota pauses only that kind of request; a plain 429 pauses them all', async () => {
+  const mock = globalThis.fetch;
+  let body: unknown = { error: { status: 429, reason: 'QUOTA_EXCEEDED' } };
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'accounts.spotify.com') return mock(input);
+    if (u.pathname === '/v1/search' && body) return new Response(JSON.stringify({ artists: { items: [{ id: 'x', name: 'X' }] } }));
+    return new Response(JSON.stringify(body ?? {}), { status: 429, headers: { 'Retry-After': '7200' } });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(spotify.fetchEvidenceForArtist(artist), /quota used up for albums/);
+    assert.equal(spotify.isAvailable('albums'), false);
+    assert.equal(spotify.isAvailable('search'), true);
+    assert.equal(spotify.pausedUntil('search'), null);
+    assert.equal(spotify.isAvailable(), false, 'source health still shows it');
+    assert.equal((await spotify.searchArtists('X')).length, 1);
+
+    body = null;
+    await assert.rejects(spotify.searchArtists('X'), /rate limited/);
+    assert.equal(spotify.isAvailable('artists'), false);
+  } finally {
+    globalThis.fetch = mock;
+  }
+});
