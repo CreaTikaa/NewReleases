@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { normalizeArtistName, normalizeTitle, safeHttpUrl } from './util.js';
+import { safeHttpUrl, sameArtistName, sameTitle, titleKey } from './util.js';
 import * as spotify from './adapters/spotify.js';
 import { ingestEvidence } from './pipeline/ingest.js';
 import { baselineArtist } from './notifications/sender.js';
@@ -75,7 +75,7 @@ export async function resolveListenUrl(releaseId: number): Promise<{ url: string
 }
 
 /**
- * Same title (after normalizeTitle) and same artist. Songs prefer a track,
+ * Same title (sameTitle) and same artist. Songs prefer a track,
  * singles and albums prefer an album of that type, then any match.
  */
 export function pickReleaseMatch(
@@ -85,10 +85,8 @@ export function pickReleaseMatch(
   artistSpotifyId: string | null,
   kind: string,
 ): spotify.SpotifyReleaseHit | null {
-  const wantTitle = normalizeTitle(title);
-  const wantArtist = normalizeArtistName(artistName);
-  const same = hits.filter((h) => normalizeTitle(h.name) === wantTitle && h.artists.some((a) =>
-    artistSpotifyId ? a.id === artistSpotifyId : normalizeArtistName(a.name) === wantArtist));
+  const same = hits.filter((h) => sameTitle(h.name, title) && h.artists.some((a) =>
+    artistSpotifyId ? a.id === artistSpotifyId : sameArtistName(a.name, artistName)));
   const rank = (h: spotify.SpotifyReleaseHit): number => {
     if (kind === 'song') return h.type === 'track' ? 0 : 1;
     if (kind === 'single' || kind === 'album' || kind === 'compilation') {
@@ -126,7 +124,7 @@ export type SpotifyArtistMatch =
   | { status: 'ambiguous'; candidates: number };
 
 /**
- * The Spotify artist for `artist`, by exact name (normalizeArtistName): from
+ * The Spotify artist for `artist`, by exact name (sameArtistName): from
  * Spotify's artist search, or else from the artists credited on its newest
  * known titles. IDs another artist already holds are left out. When several Spotify artists
  * share the name, the one whose catalog has the most titles in common with the
@@ -134,10 +132,9 @@ export type SpotifyArtistMatch =
  * other candidate ties it.
  */
 export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtistMatch> {
-  const want = normalizeArtistName(artist.canonical_name);
   const held = db.prepare('SELECT 1 FROM artists WHERE spotify_id = ? AND id != ?');
   let hits: { id: string; name: string }[] = (await spotify.searchArtists(artist.canonical_name, 10))
-    .filter((h) => normalizeArtistName(h.name) === want && !held.get(h.id, artist.id));
+    .filter((h) => sameArtistName(h.name, artist.canonical_name) && !held.get(h.id, artist.id));
   if (hits.length === 0) {
     // Spotify's artist search often misses small artists behind famous
     // near-namesakes ("VANÈS" returns only Vanessas). Their tracks still turn
@@ -151,7 +148,7 @@ export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtis
     for (const t of titles) {
       for (const hit of await spotify.searchRelease(artist.canonical_name, t)) {
         for (const a of hit.artists) {
-          if (normalizeArtistName(a.name) === want && !held.get(a.id, artist.id)) found.set(a.id, a.name);
+          if (sameArtistName(a.name, artist.canonical_name) && !held.get(a.id, artist.id)) found.set(a.id, a.name);
         }
       }
     }
@@ -161,14 +158,14 @@ export async function findSpotifyArtist(artist: ArtistRow): Promise<SpotifyArtis
   if (hits.length === 1) return { status: 'found', spotifyId: hits[0].id };
 
   const known = new Set((db.prepare(
-    `SELECT DISTINCT normalized_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
-  ).all(artist.id) as { normalized_title: string }[]).map((r) => r.normalized_title));
+    `SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
+  ).all(artist.id) as { display_title: string }[]).map((r) => titleKey(r.display_title)));
   if (known.size === 0) return { status: 'ambiguous', candidates: hits.length };
 
   const scored: { id: string; overlap: number; evidence: RawEvidenceList }[] = [];
   for (const h of hits.slice(0, MAX_CANDIDATES)) {
     const evidence = await spotify.fetchEvidenceForArtist({ ...artist, spotify_id: h.id });
-    const titles = new Set(evidence.map((e) => normalizeTitle(e.raw_title)));
+    const titles = new Set(evidence.map((e) => titleKey(e.raw_title)));
     scored.push({ id: h.id, overlap: [...titles].filter((t) => known.has(t)).length, evidence });
   }
   scored.sort((a, b) => b.overlap - a.overlap);
