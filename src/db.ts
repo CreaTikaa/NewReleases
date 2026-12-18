@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import { config } from './config.js';
+import { titleKey } from './util.js';
 
 fs.mkdirSync(config.paths.data, { recursive: true });
 
@@ -13,6 +14,23 @@ function ensureColumn(table: string, col: string, decl: string): void {
   if (!cols.some((c) => c.name === col)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
   }
+}
+
+/**
+ * Bring releases.normalized_title in line with titleKey. Older versions stored
+ * only a-z and 0-9 there, so new evidence for a Japanese title would no longer
+ * find its release.
+ */
+function refreshTitleKeys(): void {
+  const rows = db.prepare('SELECT id, display_title, normalized_title FROM releases').all() as
+    { id: number; display_title: string; normalized_title: string }[];
+  const set = db.prepare('UPDATE releases SET normalized_title = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const r of rows) {
+      const key = titleKey(r.display_title);
+      if (key !== r.normalized_title) set.run(key, r.id);
+    }
+  })();
 }
 
 export function migrate(): void {
@@ -120,6 +138,7 @@ export function migrate(): void {
   ensureColumn('releases', 'listen_later_at', 'TEXT');
   ensureColumn('releases', 'listened_at', 'TEXT');
   ensureColumn('releases', 'spotify_url', 'TEXT');
+  refreshTitleKeys();
 }
 
 migrate();

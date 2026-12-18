@@ -9,7 +9,7 @@ import type {
   SourceType,
   SubscriptionMode,
 } from '../types.js';
-import { cleanText, normalizeTitle, safeHttpUrl } from '../util.js';
+import { cleanText, safeHttpUrl, titleKey } from '../util.js';
 import { scoreRelease } from './scorer.js';
 
 const SOURCE_TRUST_WEIGHT: Record<SourceType, number> = {
@@ -245,7 +245,7 @@ export function ingestEvidence(rawList: RawEvidence[]): IngestSummary {
 
     const fields = raw.extracted_fields ?? {};
     const cleanTitle = cleanText(raw.raw_title);
-    const normTitle = normalizeTitle(cleanTitle);
+    const normTitle = titleKey(cleanTitle);
     const releaseKind = inferReleaseKind(fields, cleanTitle);
 
     // Evidence seen on an earlier poll stays with the release it was attached
