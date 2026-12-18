@@ -266,6 +266,7 @@ test('same-name Spotify artists: the one sharing titles with known releases wins
   const echo = addArtist('Echo');
   addRelease(echo, 'Known Song');
   const tie = addArtist('Mirror');
+  const albumRequests: string[] = [];
   addRelease(tie, 'Nothing In Common');
   globalThis.fetch = (async (input: string | URL | Request) => {
     const u = new URL(String(input));
@@ -276,16 +277,20 @@ test('same-name Spotify artists: the one sharing titles with known releases wins
         : [{ id: 'mirror-1', name: 'Mirror' }, { id: 'mirror-2', name: 'Mirror' }];
       return json({ artists: { items } });
     }
-    const m = /\/v1\/artists\/([^/]+)\/albums$/.exec(u.pathname);
-    if (m) {
-      const name = m[1] === 'echo-2' ? 'Known Song' : `Other ${m[1]} ${u.searchParams.get('include_groups')}`;
-      return json({ items: [{ id: `${m[1]}-${u.searchParams.get('include_groups')}`, name, album_type: 'single', total_tracks: 1, release_date: '2020-01-01' }] });
+    if (u.pathname === '/v1/search') {
+      const tracks = (u.searchParams.get('q') ?? '').startsWith('Known Song')
+        ? [track('Known Song', 'https://open.spotify.com/track/e2', [{ id: 'echo-2', name: 'ECHO' }]),
+          track('Known Song (Cover)', 'https://open.spotify.com/track/e1', [{ id: 'echo-1', name: 'Echo' }])]
+        : [];
+      return json({ tracks: { items: tracks }, albums: { items: [] } });
     }
+    if (u.pathname.endsWith('/albums')) albumRequests.push(u.pathname);
     return realFetchMock(input);
   }) as typeof fetch;
 
   assert.equal(await links.linkArtistIfMissing(echo), 'linked');
   assert.equal((db.prepare('SELECT spotify_id FROM artists WHERE id = ?').get(echo) as { spotify_id: string }).spotify_id, 'echo-2');
+  assert.deepEqual([...new Set(albumRequests)], ['/v1/artists/echo-2/albums'], 'only the chosen artist\'s albums are read');
   assert.equal(await links.linkArtistIfMissing(tie), 'ambiguous');
   assert.equal(await links.linkArtistIfMissing(tie), 'waiting', 'ambiguous names wait a day before the next try');
   globalThis.fetch = realFetchMock;
@@ -298,9 +303,12 @@ test('same-name Spotify artists: Japanese titles only count as shared when they 
   const catalogs: Record<string, string> = { 'haru-1': '夏', 'haru-2': '雪' };
   globalThis.fetch = (async (input: string | URL | Request) => {
     const u = new URL(String(input));
-    if (u.pathname === '/v1/search') return json({ artists: { items: Object.keys(catalogs).map((h) => ({ id: h, name: 'Haru' })) } });
-    const m = /\/v1\/artists\/([^/]+)\/albums$/.exec(u.pathname);
-    if (m) return json({ items: [{ id: m[1], name: catalogs[m[1]], album_type: 'single', total_tracks: 1, release_date: '2020-01-01' }] });
+    if (u.pathname === '/v1/search') {
+      return json({
+        artists: { items: Object.keys(catalogs).map((h) => ({ id: h, name: 'Haru' })) },
+        tracks: { items: Object.entries(catalogs).map(([h, t]) => track(t, `https://open.spotify.com/track/${h}`, [{ id: h, name: 'Haru' }])) },
+      });
+    }
     return realFetchMock(input);
   }) as typeof fetch;
   try {
