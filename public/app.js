@@ -455,6 +455,8 @@ function updateFeedTitle() {
   const cadenceEl = $('#feed-cadence');
   const notesEl = $('#feed-notes');
   const actionsEl = $('#artist-actions');
+  const checkEl = $('#artist-check-result');
+  if (checkEl.dataset.artist !== String(state.selectedArtistId)) checkEl.classList.add('hidden');
   if (state.selectedArtistId) {
     const sub = state.subs.find((s) => s.artist_id === state.selectedArtistId);
     $('#feed-title').textContent = sub ? sub.canonical_name : 'Artist';
@@ -1821,8 +1823,14 @@ $('#btn-artist-poll').addEventListener('click', async () => {
   if (!sub) return;
   const btn = $('#btn-artist-poll');
   btn.textContent = '⟳ Checking…'; btn.disabled = true;
+  const resultEl = $('#artist-check-result');
+  resultEl.classList.add('hidden');
   try {
-    await api(`/artists/${sub.artist_id}/poll`, { method: 'POST' });
+    const r = await api(`/artists/${sub.artist_id}/poll`, { method: 'POST' });
+    // Shown under the buttons until another artist is picked.
+    resultEl.textContent = r.summary || '';
+    resultEl.dataset.artist = String(sub.artist_id);
+    resultEl.classList.toggle('hidden', !r.summary);
     await Promise.all([refreshSubs(), refreshReleases()]);
   } catch (err) { alert('Poll failed: ' + err.message); }
   finally { btn.textContent = '⟳ Check'; btn.disabled = false; }
