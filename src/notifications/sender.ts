@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { db } from '../db.js';
 import type { ReleaseRow } from '../types.js';
 import { safeHttpUrl } from '../util.js';
-import { resolveSpotifyUrl } from '../spotifyLinks.js';
+import { resolveListenUrl } from '../spotifyLinks.js';
 
 let transporter: Transporter | null = null;
 
@@ -33,15 +33,16 @@ function escape(s: string): string {
 }
 
 /**
- * The link alerts send: the release's Spotify page (exact, or a Spotify search
- * for "artist title", as the Listen button does), else its first source.
+ * The link Discord and e-mail alerts send, the same as the Listen button's: the
+ * release's Spotify page, else the link of the source that found it, else a
+ * Spotify search.
  */
 export async function listenUrl(releaseId: number, release: ReleaseRow): Promise<string | null> {
   try {
-    const sp = await resolveSpotifyUrl(releaseId);
-    if (sp) return sp.url;
+    const listen = await resolveListenUrl(releaseId);
+    if (listen) return listen.url;
   } catch (err) {
-    console.warn(`[notify] Spotify link for release ${releaseId} failed:`, (err as Error).message);
+    console.warn(`[notify] listen link for release ${releaseId} failed:`, (err as Error).message);
   }
   return safeHttpUrl(release.canonical_url);
 }
