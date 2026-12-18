@@ -557,7 +557,7 @@ function releaseRowEl(rel) {
       </label>
     </div>
     <span class="date${timing === 'undated' ? ' date-unknown' : ''}"${dateTitle ? ` title="${escapeHtml(dateTitle)}"` : ''}>${escapeHtml(dateStr)}</span>
-    <a class="listen" href="/api/releases/${rel.id}/listen" target="_blank" rel="noopener" title="Open in Spotify">Listen ↗</a>
+    <a class="listen" href="/api/releases/${rel.id}/listen" target="_blank" rel="noopener" title="Open in Spotify, or where the release was found">Listen ↗</a>
   `;
   return li;
 }
@@ -951,7 +951,7 @@ async function startPreview(release) {
   // "Open" goes to Spotify, like the feed's "Listen" link.
   const fullLink = $('#player-full');
   fullLink.href = safeUrl(new URL(`/api/releases/${release.id}/listen`, location.href).href);
-  fullLink.title = 'Open in Spotify';
+  fullLink.title = 'Open in Spotify, or where the release was found';
   fullLink.style.display = '';
 
   if ('mediaSession' in navigator) {
