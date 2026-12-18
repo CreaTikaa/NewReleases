@@ -1350,6 +1350,15 @@ async function loadDeferred(q, seq, first) {
   fill('#search-labels', r?.labels ? renderSection('Labels', 'lb', r.labels, mbMeta) : failed('lb', 'Labels'));
 }
 
+function spotifyPausedText(iso) {
+  const t = new Date(iso);
+  const sameDay = t.toDateString() === new Date().toDateString();
+  const when = t.toLocaleString([], sameDay
+    ? { hour: '2-digit', minute: '2-digit' }
+    : { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return `Spotify has stopped answering this app until ${when} (too many requests).`;
+}
+
 function renderSearch(r) {
   const out = $('#search-results');
   const sp = r.spotify ?? [];
@@ -1360,8 +1369,9 @@ function renderSearch(r) {
   const lb = r.labels ?? [];
   const deferred = !!r.labels_deferred;
   const total = sp.length + mb.length + it.length + dz.length + bc.length + lb.length;
+  const paused = r.spotify_paused_until ? spotifyPausedText(r.spotify_paused_until) : '';
   if (!total && !deferred) {
-    out.innerHTML = '<p class="muted" style="padding:8px">No matches on any source.</p>';
+    out.innerHTML = `<p class="muted" style="padding:8px">No matches on any source.${paused ? ` ${escapeHtml(paused)}` : ''}</p>`;
     return;
   }
   const mbLate = deferred && (r.timed_out ?? []).includes('musicbrainz');
@@ -1378,7 +1388,8 @@ function renderSearch(r) {
   out.innerHTML = `
     <p class="search-hint muted">Each row is a separate artist on that platform; they aren't necessarily the same person. Pick the exact one you want.</p>
     ${late.length ? `<p class="search-hint muted">Faster Search: ${escapeHtml(late.join(', '))} did not answer in time. Search again, or untick Faster Search.</p>` : ''}
-    ${renderSection('Spotify', 'sp', sp, spotifyMeta)}
+    ${paused ? `<p class="search-hint">${escapeHtml(paused)} Follow the artist from another source: the Spotify link is added later.</p>` : ''}
+    ${renderSection('Spotify', 'sp', sp, spotifyMeta, paused ? 'paused' : 'no matches')}
     ${renderSection('Deezer', 'dz', dz, deezerMeta)}
     <div id="search-mb">${mbLate ? pending('mb', 'MusicBrainz') : renderSection('MusicBrainz', 'mb', mb, mbMeta)}</div>
     ${deferred ? '' : renderSection('iTunes', 'it', it, itunesMeta)}
@@ -1403,13 +1414,13 @@ function bindFollowButtons(root) {
 }
 
 const PILL_TO_PLATFORM = { sp: 'spotify', mb: 'musicbrainz', it: 'itunes', dz: 'deezer', bc: 'bandcamp', lb: 'label' };
-function renderSection(label, pillClass, hits, metaFn) {
+function renderSection(label, pillClass, hits, metaFn, emptyText = 'no matches') {
   if (!hits.length) {
     return `
       <div class="search-section">
         <div class="search-section-head">
           <span class="pill ${pillClass}">${label}</span>
-          <span class="muted">no matches</span>
+          <span class="muted">${emptyText}</span>
         </div>
       </div>`;
   }

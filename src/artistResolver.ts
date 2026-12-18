@@ -20,6 +20,8 @@ export interface ArtistSearchResult {
   labels_deferred?: boolean;
   /** Faster Search: sources that had not answered within the time budget. */
   timed_out?: string[];
+  /** Spotify is paused (quota or rate limit) until this time, so it has no hits. */
+  spotify_paused_until?: string;
 }
 
 /** Faster Search answers within this budget; a source still pending is left out. */
@@ -63,6 +65,14 @@ export function parseDirectLookup(input: string): ParsedLookup | null {
 }
 
 export async function searchAll(query: string, opts: { fast?: boolean } = {}): Promise<ArtistSearchResult> {
+  const r = await runSearch(query, opts);
+  // Read after the search, which may be what used up the quota.
+  const until = spotify.pausedUntil();
+  if (until && !r.spotify.length) r.spotify_paused_until = until;
+  return r;
+}
+
+async function runSearch(query: string, opts: { fast?: boolean }): Promise<ArtistSearchResult> {
   // If the query is a recognizable platform URL/URI, do a direct lookup instead
   // of a fuzzy name search. That covers indie artists who don't surface in
   // Spotify Search but are reachable by their profile URL.

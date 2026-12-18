@@ -20,13 +20,21 @@ let blockReason = '';
 
 function isBlocked(): boolean { return Date.now() < blockedUntil; }
 export function isAvailable(): boolean { return config.spotify.enabled && !isBlocked(); }
+/** When Spotify is asked again (ISO), or null when it isn't paused. */
+export function pausedUntil(): string | null {
+  return config.spotify.enabled && isBlocked() ? new Date(blockedUntil).toISOString() : null;
+}
 export function blockedReason(): string { return isBlocked() ? blockReason : ''; }
 
-function pauseForRateLimit(res: Response): never {
+async function pauseForRateLimit(res: Response): Promise<never> {
+  // QUOTA_EXCEEDED: the app's request quota is used up, which lasts hours. No
+  // reason: too many requests at once.
+  const body = await res.json().catch(() => null) as { error?: { reason?: unknown } } | null;
+  const kind = body?.error?.reason === 'QUOTA_EXCEEDED' ? 'request quota used up' : 'rate limited';
   const retryAfter = Number(res.headers.get('retry-after'));
   const ms = Math.min(RATE_LIMIT_MAX_MS, Math.max(RATE_LIMIT_MIN_MS, Number.isFinite(retryAfter) ? retryAfter * 1000 : 0));
   blockedUntil = Date.now() + ms;
-  blockReason = `rate limited (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
+  blockReason = `${kind} (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
   console.warn(`[spotify] paused for ${Math.round(ms / 60_000)} min: ${blockReason}`);
   throw new Error(`Spotify ${blockReason}`);
 }
@@ -44,7 +52,7 @@ async function token(): Promise<string> {
     },
     body: 'grant_type=client_credentials',
   });
-  if (res.status === 429) pauseForRateLimit(res);
+  if (res.status === 429) await pauseForRateLimit(res);
   if (!res.ok) throw new Error(`Spotify token -> ${res.status}`);
   const j = (await res.json()) as { access_token: string; expires_in: number };
   accessToken = j.access_token;
@@ -66,7 +74,7 @@ async function sget<T>(pathname: string, params: Record<string, string> = {}): P
     console.warn(`[spotify] paused for ${BLOCK_COOLDOWN_MS / 60_000} min after a 403: ${blockReason}`);
     throw new Error(`Spotify blocked: ${blockReason}`);
   }
-  if (res.status === 429) pauseForRateLimit(res);
+  if (res.status === 429) await pauseForRateLimit(res);
   if (!res.ok) throw new Error(`Spotify ${pathname} -> ${res.status}`);
   return (await res.json()) as T;
 }
