@@ -1637,6 +1637,7 @@ const LABELS = {
 };
 
 async function openSettings() {
+  openBackgroundSettings();
   const r = await api('/settings');
   const form = $('#settings-form');
   form.innerHTML = '';
@@ -2160,8 +2161,112 @@ async function handleShareTarget() {
   });
 }
 
+// ---- Background picture (Settings > Background) ----
+// The page and the Settings preview use the same markup (.bg-frame > .bg-layer)
+// and CSS variables: --bg-image, --bg-blur, --bg-zoom, --bg-dim.
+const bg = { saved: null, draft: null };
+
+function paintBackground(frame, look, blurScale = 1) {
+  const url = safeUrl(absUrl(look?.image_url));
+  frame.style.setProperty('--bg-image', url ? `url("${url.replace(/"/g, '%22')}")` : 'none');
+  frame.style.setProperty('--bg-blur', `${((look?.blur ?? 0) * blurScale).toFixed(1)}px`);
+  frame.style.setProperty('--bg-zoom', String((look?.zoom ?? 100) / 100));
+  frame.style.setProperty('--bg-dim', String((look?.dim ?? 0) / 100));
+  frame.classList.toggle('has-image', !!url);
+}
+
+function applyBackground(look) {
+  bg.saved = look;
+  paintBackground($('#app-bg'), look);
+  document.documentElement.classList.toggle('has-bg', !!look?.image_url);
+}
+
+/** The preview is smaller than the page, so its blur is scaled down to look the same. */
+function paintPreview() {
+  const frame = $('#bg-preview');
+  const scale = frame.clientWidth / Math.max(window.innerWidth, 1);
+  paintBackground(frame, bg.draft, scale || 1);
+  for (const k of ['blur', 'zoom', 'dim']) {
+    $(`#bg-${k}`).value = bg.draft[k];
+    $(`#bg-${k}-v`).textContent = k === 'blur' ? `${bg.draft[k]} px` : `${bg.draft[k]} %`;
+  }
+  $('#bg-remove').disabled = !bg.draft.image_url;
+}
+
+async function loadBackground() {
+  try { applyBackground(await api('/background')); } catch { /* keep the theme's plain background */ }
+}
+
+function openBackgroundSettings() {
+  bg.draft = { ...(bg.saved ?? { image_url: null, blur: 0, zoom: 100, dim: 30 }) };
+  $('#bg-msg').textContent = '';
+  $('#bg-file').value = '';
+  // The dialog must be open for the preview to have a width.
+  requestAnimationFrame(paintPreview);
+}
+
+for (const k of ['blur', 'zoom', 'dim']) {
+  $(`#bg-${k}`).addEventListener('input', (e) => {
+    bg.draft[k] = Number(e.target.value);
+    $('#bg-msg').textContent = 'Not applied yet.';
+    paintPreview();
+  });
+}
+
+function bgError(err) {
+  try { return JSON.parse(err.message).error ?? err.message; } catch { return err.message; }
+}
+
+$('#bg-file').addEventListener('change', async () => {
+  const file = $('#bg-file').files[0];
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) { $('#bg-msg').textContent = 'That image is larger than 10 MB.'; return; }
+  $('#bg-msg').textContent = 'Uploading…';
+  try {
+    const saved = await api('/background', {
+      method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+    });
+    // The new picture shows at once, with the sliders as they are in the dialog.
+    const look = await api('/background', {
+      method: 'PUT', body: JSON.stringify({ blur: bg.draft.blur, zoom: bg.draft.zoom, dim: bg.draft.dim }),
+    });
+    bg.draft = { ...look, image_url: saved.image_url };
+    applyBackground(bg.draft);
+    paintPreview();
+    $('#bg-msg').textContent = 'Background set.';
+  } catch (err) {
+    $('#bg-msg').textContent = `Could not upload: ${bgError(err)}`;
+  }
+});
+
+$('#bg-remove').addEventListener('click', async () => {
+  try {
+    bg.draft = await api('/background', { method: 'DELETE' });
+    applyBackground(bg.draft);
+    paintPreview();
+    $('#bg-msg').textContent = 'Background removed.';
+  } catch (err) {
+    $('#bg-msg').textContent = `Could not remove: ${bgError(err)}`;
+  }
+});
+
+$('#bg-save').addEventListener('click', async () => {
+  try {
+    const look = await api('/background', {
+      method: 'PUT', body: JSON.stringify({ blur: bg.draft.blur, zoom: bg.draft.zoom, dim: bg.draft.dim }),
+    });
+    bg.draft = look;
+    applyBackground(look);
+    paintPreview();
+    $('#bg-msg').textContent = 'Applied.';
+  } catch (err) {
+    $('#bg-msg').textContent = `Could not save: ${bgError(err)}`;
+  }
+});
+
 // ---- Boot ----
 (async function init() {
+  loadBackground();
   await refreshStatus();
   await refreshSubs();
   await refreshReleases();
