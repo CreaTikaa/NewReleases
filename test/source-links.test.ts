@@ -122,6 +122,29 @@ test('the link is tried at most once a day unless forced', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('an artist that only has MusicBrainz besides Spotify is linked too; one with Deezer is left alone', async () => {
+  db.prepare('UPDATE artists SET deezer_id = NULL, itunes_artist_id = NULL').run(); // free the IDs linked above
+  const a = addArtist('Marte', { spotify_id: 'sp-mb' });
+  db.prepare(`UPDATE artists SET musicbrainz_id = 'mbid-marte' WHERE id = ?`).run(a);
+  addRelease(a, 'Luz de Marte');
+  addRelease(a, 'Sombra');
+  assert.deepEqual(await links.linkOtherSources(a), ['deezer', 'itunes']);
+  assert.equal(artist(a).deezer_id, '12');
+  calls.length = 0;
+  assert.deepEqual(await links.linkOtherSources(a, { force: true }), []);
+  assert.equal(calls.length, 0);
+  db.prepare('UPDATE artists SET deezer_id = NULL, itunes_artist_id = NULL WHERE id = ?').run(a);
+});
+
+test('pollInterval: Spotify once a day when Deezer or iTunes covers the artist', () => {
+  const of = (ids: object) => ({ deezer_id: null, itunes_artist_id: null, ...ids }) as Parameters<typeof scheduler.pollInterval>[1];
+  assert.equal(scheduler.pollInterval('spotify', of({}), 120, 1), 120);
+  assert.equal(scheduler.pollInterval('spotify', of({ deezer_id: '1' }), 120, 1), 1440);
+  assert.equal(scheduler.pollInterval('spotify', of({ itunes_artist_id: '1' }), 120, 4), 1440);
+  assert.equal(scheduler.pollInterval('spotify', of({ deezer_id: '1' }), 2000, 1), 2000, 'a longer setting is kept');
+  assert.equal(scheduler.pollInterval('deezer', of({ deezer_id: '1' }), 60, 2), 120);
+});
+
 test('checkSummary: nothing to check, and the Spotify-only hint', () => {
   assert.equal(
     scheduler.checkSummary({ linked: [], sources: [{ source: 'spotify', status: 'skipped' }], newReleases: 0, spotifyOnly: false }),

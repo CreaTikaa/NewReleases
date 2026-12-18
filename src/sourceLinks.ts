@@ -10,7 +10,9 @@ import type { ArtistRow } from './types.js';
  * When Spotify is down or rate-limited, nothing checks them: no releases, no
  * picture, and "Check" does nothing. Here they get a Deezer and an iTunes ID,
  * found by name and confirmed by release titles, so the other sources cover
- * them too. The titles are the ones Spotify gave, or, for an artist followed
+ * them too. So do artists that only have MusicBrainz besides Spotify: with an
+ * hourly source, Spotify is polled once a day, which its quota requires (see
+ * pollInterval). The titles are the ones already known, or, for an artist followed
  * while Spotify is down, the ones Deezer and iTunes have in common.
  */
 
@@ -69,6 +71,11 @@ export function onlySpotify(a: ArtistRow): boolean {
     && !a.musicbrainz_id && !a.rss_url;
 }
 
+/** On Spotify, but neither Deezer nor iTunes (the sources polled hourly) covers it. */
+function lacksHourlySource(a: ArtistRow): boolean {
+  return a.entity_type === 'artist' && !!a.spotify_id && !a.deezer_id && !a.itunes_artist_id;
+}
+
 async function deezerCandidates(name: string): Promise<SourceCandidate[]> {
   const want = normalizeArtistName(name);
   const hits = (await deezer.searchArtists(name, 10))
@@ -122,14 +129,14 @@ function saveLink(artist: ArtistRow, source: LinkSource, id: string): boolean {
 }
 
 /**
- * Link a Spotify-only artist to Deezer and iTunes, confirmed by the releases
- * Spotify already gave; without any, it does nothing (see linkWithoutTitles).
+ * Link an artist that has neither to Deezer and iTunes, confirmed by the releases
+ * Spotify or MusicBrainz already gave; without any, it does nothing (see linkWithoutTitles).
  * At most once a day per artist unless `force`. Refreshes the picture after a
  * link. Returns the sources linked.
  */
 export async function linkOtherSources(artistId: number, opts: { force?: boolean } = {}): Promise<string[]> {
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
-  if (!artist || !onlySpotify(artist)) return [];
+  if (!artist || !lacksHourlySource(artist)) return [];
   const titles = knownTitles(artistId);
   if (!titles.length || !claimTry(`sourcelink:${artistId}`, opts.force)) return [];
 

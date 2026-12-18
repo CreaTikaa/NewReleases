@@ -69,6 +69,12 @@ now restricts apps in development mode. If it refuses a request (HTTP 403), the 
 pauses for an hour, then tries again; the other sources keep working. `SPOTIFY_MARKET`
 picks the country whose catalogue Spotify reports.
 
+Spotify also gives a personal app a [request quota](https://developer.spotify.com/documentation/web-api/concepts/rate-limits),
+shared by all the apps of one developer account. Once it is used up, Spotify can refuse
+everything for up to a day: the search then says until when. To stay under it, artists
+that Deezer or iTunes covers are checked on Spotify once a day, and followed artists are
+linked to Deezer and iTunes when their names and releases match.
+
 Each source has its own poll interval. MusicBrainz requests are held to one per second,
 and iTunes to about one every 3.5 seconds. Artists with no release in the last 18 months
 are polled half as often, and after 36 months a quarter as often.
@@ -176,7 +182,7 @@ All settings live in `.env`. Most of them can also be changed in the app under
 | `LASTFM_API_KEY` | | Enables the Last.fm import |
 | `POLL_MUSICBRAINZ_MIN` | `360` | Minutes between polls, per artist |
 | `POLL_DEEZER_MIN`, `POLL_ITUNES_MIN` | `60` | |
-| `POLL_SPOTIFY_MIN` | `120` | |
+| `POLL_SPOTIFY_MIN` | `120` | Artists that Deezer or iTunes also covers: once a day, because Spotify gives a personal app a small daily quota |
 | `POLL_RSS_MIN` | `30` | |
 | `DEFAULT_MODE` | `strict_new_songs` | Scoring mode for new follows (see above) |
 | `DEFAULT_MIN_CONFIDENCE` | `0.75` | Alert threshold stored with new follows |

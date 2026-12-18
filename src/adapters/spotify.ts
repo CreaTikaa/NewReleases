@@ -1,4 +1,4 @@
-import { fetchWithRetry } from '../util.js';
+import { fetchWithRetry, safeHttpUrl } from '../util.js';
 import { config } from '../config.js';
 import type { ArtistRow, RawEvidence, ReleaseKind } from '../types.js';
 
@@ -20,13 +20,21 @@ let blockReason = '';
 
 function isBlocked(): boolean { return Date.now() < blockedUntil; }
 export function isAvailable(): boolean { return config.spotify.enabled && !isBlocked(); }
+/** When Spotify is asked again (ISO), or null when it isn't paused. */
+export function pausedUntil(): string | null {
+  return config.spotify.enabled && isBlocked() ? new Date(blockedUntil).toISOString() : null;
+}
 export function blockedReason(): string { return isBlocked() ? blockReason : ''; }
 
-function pauseForRateLimit(res: Response): never {
+async function pauseForRateLimit(res: Response): Promise<never> {
+  // QUOTA_EXCEEDED: the app's request quota is used up, which lasts hours. No
+  // reason: too many requests at once.
+  const body = await res.json().catch(() => null) as { error?: { reason?: unknown } } | null;
+  const kind = body?.error?.reason === 'QUOTA_EXCEEDED' ? 'request quota used up' : 'rate limited';
   const retryAfter = Number(res.headers.get('retry-after'));
   const ms = Math.min(RATE_LIMIT_MAX_MS, Math.max(RATE_LIMIT_MIN_MS, Number.isFinite(retryAfter) ? retryAfter * 1000 : 0));
   blockedUntil = Date.now() + ms;
-  blockReason = `rate limited (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
+  blockReason = `${kind} (429), Retry-After ${Number.isFinite(retryAfter) ? `${retryAfter} s` : 'not given'}`;
   console.warn(`[spotify] paused for ${Math.round(ms / 60_000)} min: ${blockReason}`);
   throw new Error(`Spotify ${blockReason}`);
 }
@@ -44,7 +52,7 @@ async function token(): Promise<string> {
     },
     body: 'grant_type=client_credentials',
   });
-  if (res.status === 429) pauseForRateLimit(res);
+  if (res.status === 429) await pauseForRateLimit(res);
   if (!res.ok) throw new Error(`Spotify token -> ${res.status}`);
   const j = (await res.json()) as { access_token: string; expires_in: number };
   accessToken = j.access_token;
@@ -66,7 +74,7 @@ async function sget<T>(pathname: string, params: Record<string, string> = {}): P
     console.warn(`[spotify] paused for ${BLOCK_COOLDOWN_MS / 60_000} min after a 403: ${blockReason}`);
     throw new Error(`Spotify blocked: ${blockReason}`);
   }
-  if (res.status === 429) pauseForRateLimit(res);
+  if (res.status === 429) await pauseForRateLimit(res);
   if (!res.ok) throw new Error(`Spotify ${pathname} -> ${res.status}`);
   return (await res.json()) as T;
 }
@@ -222,6 +230,31 @@ export async function getArtist(id: string): Promise<SpotifyArtistHit | null> {
   }
 }
 
+/** How long to wait for Spotify's public page. */
+const PAGE_TIMEOUT_MS = 5_000;
+
+/**
+ * An artist's name and picture from Spotify's public oEmbed page. It needs no
+ * key and doesn't count toward the API quota, so a pasted link still works
+ * while the API is paused.
+ */
+export async function getArtistFromPage(id: string): Promise<SpotifyArtistHit | null> {
+  const page = `https://open.spotify.com/artist/${encodeURIComponent(id)}`;
+  try {
+    const res = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(page)}`, {
+      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { title?: unknown; thumbnail_url?: unknown };
+    const name = typeof j.title === 'string' ? j.title.trim() : '';
+    if (!name) return null;
+    const image = safeHttpUrl(j.thumbnail_url);
+    return { id, name, images: image ? [{ url: image }] : [], external_urls: { spotify: page } };
+  } catch {
+    return null;
+  }
+}
+
 interface PlaylistTracksResp {
   items?: { track?: { artists?: { id: string; name: string }[] } | null }[];
   next?: string | null;
@@ -284,7 +317,7 @@ export async function getPlaylistArtists(playlistId: string, cap = 500): Promise
 }
 
 export function parsePlaylistId(input: string): string | null {
-  const m = /open\.spotify\.com\/playlist\/([A-Za-z0-9]+)/.exec(input)
+  const m = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/([A-Za-z0-9]+)/.exec(input)
     ?? /^spotify:playlist:([A-Za-z0-9]+)/.exec(input);
   return m ? m[1] : null;
 }

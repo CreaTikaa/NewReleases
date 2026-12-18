@@ -100,10 +100,10 @@ export function pickReleaseMatch(
 
 // --- Linking artists to Spotify ----------------------------------------------
 
-/** Not linked (no match, or an error): try again after an hour. */
+/** The try failed: again after an hour. */
 const RETRY_MS = 60 * 60_000;
-/** Several same-name candidates and none clearly right: try again daily. */
-const AMBIGUOUS_RETRY_MS = 24 * 60 * 60_000;
+/** No match, or several and none clearly right: again after a day, since each try takes several requests of a small quota. */
+const NO_MATCH_RETRY_MS = 24 * 60 * 60_000;
 /** Same-name candidates whose catalogs are compared. */
 const MAX_CANDIDATES = 5;
 
@@ -216,7 +216,7 @@ const linking = new Set<number>();
 /**
  * Link one artist that has no Spotify ID. Run by the scheduler right after
  * each artist's poll, so a new artist is linked within its first sweep and an
- * unlinked one is retried: after an hour, or a day when the name is ambiguous.
+ * unlinked one is retried: after a day, or an hour when the try failed.
  * Waits for the artist's first poll (notify_baseline_at), so the catalog that
  * poll ingests is muted before the Spotify one is added. `force` skips the
  * retry delay (per-artist "Check now").
@@ -240,7 +240,7 @@ export async function linkArtistIfMissing(
       console.log(`[spotify] linked ${artist.canonical_name} to Spotify artist ${match.spotifyId}`);
       return 'linked';
     }
-    setState(nextTryKey(artistId), String(Date.now() + (match.status === 'ambiguous' ? AMBIGUOUS_RETRY_MS : RETRY_MS)));
+    setState(nextTryKey(artistId), String(Date.now() + NO_MATCH_RETRY_MS));
     return match.status;
   } catch (err) {
     console.warn(`[spotify] could not link ${artist.canonical_name}:`, (err as Error).message);

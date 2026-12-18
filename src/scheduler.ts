@@ -35,6 +35,19 @@ function setState(key: string, value: number): void {
   ).run(key, String(value));
 }
 
+/**
+ * Minutes between two polls of a source for an artist. Spotify gives a personal
+ * app a small daily quota, and every poll costs two requests. Deezer and iTunes
+ * have no such limit, so when one of them covers the artist Spotify is asked
+ * once a day.
+ */
+const SPOTIFY_COVERED_MIN = 24 * 60;
+export function pollInterval(source: string, artist: ArtistRow, baseMin: number, mult: number): number {
+  const min = baseMin * mult;
+  const covered = !!artist.deezer_id || !!artist.itunes_artist_id;
+  return source === 'spotify' && covered ? Math.max(min, SPOTIFY_COVERED_MIN) : min;
+}
+
 function shouldRun(adapter: string, artistId: number, intervalMin: number): boolean {
   const key = `lastrun:${adapter}:${artistId}`;
   const last = getState(key);
@@ -140,7 +153,7 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
   const a = adapters[name];
   if (!a || !SOURCE_READY[name]?.(artist)) return skipped;
   if (artist.entity_type === 'label' && !LABEL_CAPABLE.has(name)) return skipped;
-  if (!shouldRun(name, artist.id, a.intervalMin * intervalMult)) return skipped;
+  if (!shouldRun(name, artist.id, pollInterval(name, artist, a.intervalMin, intervalMult))) return skipped;
   try {
     const evidence = await a.fn(artist);
     if (evidence.length) {
@@ -166,8 +179,8 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
 }
 
 /**
- * Link, then poll every source for one artist. Spotify-only artists get Deezer
- * and iTunes from the releases Spotify gave; when Spotify fails before giving
+ * Link, then poll every source for one artist. Artists with neither Deezer nor
+ * iTunes get them from the releases already known; when Spotify fails before giving
  * any, from what Deezer and iTunes have in common, and the new links are
  * polled in the same pass. `artist` is updated with the new IDs.
  */
@@ -204,7 +217,7 @@ export async function runAllOnce(): Promise<void> {
     // Right after a (possibly brand-new) artist's catalog is ingested, mute that
     // initial catalog so only later, genuinely-new releases will notify.
     baselineArtist(artist.id);
-    // Artists without a Spotify ID get one here (retried hourly when unlinked).
+    // Artists without a Spotify ID get one here (retried daily when Spotify has no match).
     await linkArtistIfMissing(artist.id);
     // Sidebar picture: fetched once, then checked weekly.
     await refreshArtistImage(artist.id);

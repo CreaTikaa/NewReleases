@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { useTempEnv } from './helpers.js';
 
 useTempEnv({ SPOTIFY_CLIENT_ID: 'id', SPOTIFY_CLIENT_SECRET: 'secret' });
-const { searchAll, searchMore, FAST_SEARCH_BUDGET_MS } = await import('../src/artistResolver.js');
+const { searchAll, searchMore, parseDirectLookup, FAST_SEARCH_BUDGET_MS } = await import('../src/artistResolver.js');
+const { blockedReason, parsePlaylistId } = await import('../src/adapters/spotify.js');
 const mbAdapter = await import('../src/adapters/musicbrainz.js');
 
 const realFetch = globalThis.fetch;
@@ -15,10 +16,20 @@ let mbArtistStatus = 200;
 const mbSentAt: number[] = [];
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
+let spotifyStatus = 200;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const u = new URL(String(input));
   calls.push(u.toString());
+  if (u.hostname === 'open.spotify.com') {
+    return u.searchParams.get('url') === 'https://open.spotify.com/artist/1McMsnEElThX1knmY4oliG'
+      ? json({ title: 'Olivia Rodrigo', thumbnail_url: 'https://image-cdn-ak.spotifycdn.com/image/abc' })
+      : new Response('Not found', { status: 404 });
+  }
   if (u.hostname === 'accounts.spotify.com') return json({ access_token: 't', expires_in: 3600 });
+  if (u.hostname === 'api.spotify.com' && spotifyStatus === 429) {
+    return new Response(JSON.stringify({ error: { status: 429, reason: 'QUOTA_EXCEEDED' } }), { status: 429, headers: { 'Retry-After': '7200' } });
+  }
+  if (u.hostname === 'api.spotify.com' && u.pathname.startsWith('/v1/artists/')) return json({ id: u.pathname.slice(12), name: 'From the API' });
   if (u.hostname === 'api.spotify.com') {
     return json({ artists: { items: [{ id: 'sp1', name: 'Band', images: [{ url: 'https://img/sp.jpg' }] }] } });
   }
@@ -108,4 +119,54 @@ test('the full search still asks iTunes and MusicBrainz labels', async () => {
   assert.ok(calls.some((c) => c.includes('itunes.apple.com')));
   assert.ok(calls.some((c) => c.includes('musicbrainz.org/ws/2/label')));
   assert.equal(r.labels_deferred, undefined);
+});
+
+test('a search asks Spotify once; MusicBrainz pictures come from same-name hits', async () => {
+  for (const fast of [true, false]) {
+    calls.length = 0;
+    const r = await searchAll(`Band ${fast}`, { fast });
+    assert.equal(calls.filter((c) => c.includes('api.spotify.com')).length, 1, `fast: ${fast}`);
+    assert.equal(r.musicbrainz[0].image, 'https://img/sp.jpg');
+    assert.equal(r.spotify_paused_until, undefined);
+  }
+});
+
+test('parseDirectLookup: Spotify links with a language part', () => {
+  const id = '1McMsnEElThX1knmY4oliG';
+  for (const link of [
+    `https://open.spotify.com/intl-fr/artist/${id}?si=4cba05a462c34012`,
+    `https://open.spotify.com/intl-pt-br/artist/${id}`,
+    `https://open.spotify.com/artist/${id}`,
+    `spotify:artist:${id}`,
+  ]) assert.deepEqual(parseDirectLookup(link), { platform: 'spotify', id }, link);
+  assert.equal(parseDirectLookup(`https://open.spotify.com/intl-fr/album/${id}`), null);
+  assert.equal(parsePlaylistId('https://open.spotify.com/intl-fr/playlist/37i9dQ'), '37i9dQ');
+});
+
+// Keep this one last: it leaves Spotify paused.
+test('Spotify quota used up: the search says until when, and a pasted link still works', async () => {
+  const link = 'https://open.spotify.com/intl-fr/artist/1McMsnEElThX1knmY4oliG?si=x';
+  assert.equal((await searchAll(link)).spotify[0].name, 'From the API');
+  assert.equal(calls.filter((c) => c.includes('/oembed')).length, 0, 'the page is only the fallback');
+
+  spotifyStatus = 429;
+  const r = await searchAll('Quota Band');
+  assert.deepEqual(r.spotify, []);
+  assert.equal(r.deezer.length, 1, 'the other sources still answer');
+  const wait = Date.parse(r.spotify_paused_until ?? '') - Date.now();
+  assert.ok(wait > 7190_000 && wait <= 7200_000, `paused for ${wait} ms`);
+  assert.match(blockedReason(), /quota/);
+
+  calls.length = 0;
+  const found = await searchAll(link);
+  assert.deepEqual(found.spotify, [{
+    id: '1McMsnEElThX1knmY4oliG', name: 'Olivia Rodrigo', image: 'https://image-cdn-ak.spotifycdn.com/image/abc',
+    url: 'https://open.spotify.com/artist/1McMsnEElThX1knmY4oliG', popularity: undefined,
+  }]);
+  assert.equal(found.spotify_paused_until, undefined);
+  assert.equal(calls.filter((c) => c.includes('api.spotify.com')).length, 0, 'nothing sent to the API while paused');
+
+  const unknown = await searchAll('https://open.spotify.com/artist/doesnotexist');
+  assert.deepEqual(unknown.spotify, []);
+  assert.ok(unknown.spotify_paused_until);
 });
