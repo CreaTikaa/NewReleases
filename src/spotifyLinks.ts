@@ -13,17 +13,34 @@ export function spotifySearchUrl(artistName: string, title: string): string {
   return `https://open.spotify.com/search/${encodeURIComponent(`${artistName} ${title}`.trim())}`;
 }
 
+/** How long a click or an alert waits for Spotify's search before using another link. */
+let searchTimeoutMs = 5_000;
+/** For tests. */
+export function setSearchTimeout(ms: number): void { searchTimeoutMs = ms; }
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer after ${ms} ms`)), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
 /**
- * The Spotify page of a release, for the feed's "Listen" link:
+ * Where a release's "Listen" link goes. Its Spotify page when there is one:
  * 1. a link saved earlier (releases.spotify_url), or the release's own link if
  *    it came from Spotify;
  * 2. the link of Spotify evidence attached to the release;
  * 3. a Spotify search for "title artist" that returns the same title by the
  *    same artist (by Spotify ID when the artist has one, by name otherwise).
- * A link found by 2 or 3 is saved. With none, `exact` is false and the URL is
- * a Spotify search page, not saved, so a later click can try again.
+ * A link found by 2 or 3 is saved. When Spotify has no exact match, is off or
+ * paused, or doesn't answer in time, `exact` is false and nothing is saved, so
+ * a later click can try again. The link is then:
+ * 4. the one the free sources gave (canonical_url: Deezer, Apple, Bandcamp,
+ *    MusicBrainz);
+ * 5. only when the release has no link at all, a Spotify search page.
  */
-export async function resolveSpotifyUrl(releaseId: number): Promise<{ url: string; exact: boolean } | null> {
+export async function resolveListenUrl(releaseId: number): Promise<{ url: string; exact: boolean } | null> {
   const rel = db.prepare(`
     SELECT r.*, a.canonical_name AS artist_name, a.spotify_id AS artist_spotify_id
     FROM releases r JOIN artists a ON a.id = r.artist_id WHERE r.id = ?
@@ -47,14 +64,14 @@ export async function resolveSpotifyUrl(releaseId: number): Promise<{ url: strin
 
   if (spotify.isAvailable()) {
     try {
-      const hits = await spotify.searchRelease(rel.artist_name, rel.display_title);
+      const hits = await withTimeout(spotify.searchRelease(rel.artist_name, rel.display_title), searchTimeoutMs);
       const match = pickReleaseMatch(hits, rel.display_title, rel.artist_name, rel.artist_spotify_id, rel.release_kind);
       if (match) return save(match.url);
     } catch (err) {
       console.warn(`[spotify] listen link for release ${releaseId}:`, (err as Error).message);
     }
   }
-  return { url: spotifySearchUrl(rel.artist_name, rel.display_title), exact: false };
+  return { url: safeHttpUrl(rel.canonical_url) ?? spotifySearchUrl(rel.artist_name, rel.display_title), exact: false };
 }
 
 /**

@@ -11,7 +11,7 @@ import { ingestEvidence } from './pipeline/ingest.js';
 import { dispatchPendingNotifications, baselineArtist } from './notifications/sender.js';
 import { linkArtistIfMissing } from './spotifyLinks.js';
 import { refreshArtistImage } from './artistImages.js';
-import { linkOtherSources, onlySpotify } from './sourceLinks.js';
+import { linkOtherSources, linkWithoutTitles, onlySpotify } from './sourceLinks.js';
 
 type Adapter = (a: ArtistRow) => Promise<RawEvidence[]>;
 
@@ -39,6 +39,16 @@ function shouldRun(adapter: string, artistId: number, intervalMin: number): bool
   const key = `lastrun:${adapter}:${artistId}`;
   const last = getState(key);
   return Date.now() - last >= intervalMin * 60_000;
+}
+
+/**
+ * This source has never given anything for this artist: no successful poll on
+ * record and no evidence. Its first answer is then the back catalog, whether
+ * the source was just linked or its earlier polls all failed.
+ */
+function isFirstCatalog(adapter: string, artistId: number): boolean {
+  return !getState(`lastrun:${adapter}:${artistId}`)
+    && !db.prepare('SELECT 1 FROM evidence WHERE artist_id = ? AND source_type = ? LIMIT 1').get(artistId, adapter);
 }
 
 function markRun(adapter: string, artistId: number): void {
@@ -134,7 +144,15 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
   try {
     const evidence = await a.fn(artist);
     if (evidence.length) {
+      const first = isFirstCatalog(name, artist.id);
       const sum = ingestEvidence(evidence);
+      // The baseline may date from before this source answered (a failed poll
+      // doesn't hold it back), so mute the catalog now. No await in between: a
+      // dispatch can't run before it is muted.
+      if (first) {
+        db.prepare('UPDATE artists SET notify_baseline_at = NULL WHERE id = ?').run(artist.id);
+        baselineArtist(artist.id);
+      }
       console.log(`[${name}] ${artist.canonical_name}: +${sum.inserted} ev, ${sum.notified} notify, ${sum.held} hold`);
     }
     markRun(name, artist.id);
@@ -147,6 +165,33 @@ async function runAdapterForArtist(name: string, artist: ArtistRow, intervalMult
   }
 }
 
+/**
+ * Link, then poll every source for one artist. Spotify-only artists get Deezer
+ * and iTunes from the releases Spotify gave; when Spotify fails before giving
+ * any, from what Deezer and iTunes have in common, and the new links are
+ * polled in the same pass. `artist` is updated with the new IDs.
+ */
+async function syncArtist(
+  artist: ArtistRow, intervalMult: number, opts: { force?: boolean } = {},
+): Promise<{ linked: string[]; sources: SourceRun[] }> {
+  const reload = () => Object.assign(artist, db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id));
+  let linked = await linkOtherSources(artist.id, opts);
+  if (linked.length) reload();
+  let sources: SourceRun[] = [];
+  for (const name of Object.keys(adapters)) sources.push(await runAdapterForArtist(name, artist, intervalMult));
+
+  if (!linked.length && sources.some((s) => s.source === 'spotify' && s.status === 'error')) {
+    linked = await linkWithoutTitles(artist.id, opts);
+    if (linked.length) {
+      reload();
+      const runs = new Map<string, SourceRun>();
+      for (const name of linked) runs.set(name, await runAdapterForArtist(name, artist, intervalMult));
+      sources = sources.map((s) => runs.get(s.source) ?? s);
+    }
+  }
+  return { linked, sources };
+}
+
 export async function runAllOnce(): Promise<void> {
   // Artists never synced yet (just added) first, so they don't wait behind
   // the whole list.
@@ -155,14 +200,7 @@ export async function runAllOnce(): Promise<void> {
     ORDER BY (notify_baseline_at IS NULL) DESC, id
   `).all() as ArtistRow[];
   for (const artist of artists) {
-    const mult = cadenceMultiplier(artist.id);
-    // Spotify-only artists also get Deezer and iTunes once Spotify gave releases.
-    if ((await linkOtherSources(artist.id)).length) {
-      Object.assign(artist, db.prepare('SELECT * FROM artists WHERE id = ?').get(artist.id));
-    }
-    for (const name of Object.keys(adapters)) {
-      await runAdapterForArtist(name, artist, mult);
-    }
+    await syncArtist(artist, cadenceMultiplier(artist.id));
     // Right after a (possibly brand-new) artist's catalog is ingested, mute that
     // initial catalog so only later, genuinely-new releases will notify.
     baselineArtist(artist.id);
@@ -189,15 +227,11 @@ const countReleases = (artistId: number) =>
 
 /** Force an immediate poll of one artist across all adapters (per-artist "Check now"). */
 export async function runArtistOnce(artistId: number): Promise<CheckReport | null> {
-  const linked = await linkOtherSources(artistId, { force: true });
   const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
   if (!artist) return null;
   const before = countReleases(artistId);
   db.prepare("DELETE FROM adapter_state WHERE key LIKE 'lastrun:%:' || ?").run(String(artistId));
-  const sources: SourceRun[] = [];
-  for (const name of Object.keys(adapters)) {
-    sources.push(await runAdapterForArtist(name, artist, 1));
-  }
+  const { linked, sources } = await syncArtist(artist, 1, { force: true });
   baselineArtist(artist.id);
   await linkArtistIfMissing(artist.id, { force: true });
   await refreshArtistImage(artist.id);

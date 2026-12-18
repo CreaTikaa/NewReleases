@@ -239,11 +239,19 @@ function renderArtistList() {
       <button class="remove-btn" data-remove="${s.artist_id}" title="Remove ${escapeHtml(s.canonical_name)}">×</button>
     `;
     row.addEventListener('click', (e) => {
-      if (e.target.closest('[data-remove], [data-eye], [data-pin], .drag-handle, .sp-artist-link, [data-link-spotify], [data-pic]')) return;
+      if (e.target.closest('[data-remove], [data-eye], [data-pin], .drag-handle, [data-pic], .sp-artist-link, [data-link-spotify]')) return;
       selectArtist(s.artist_id);
     });
     list.appendChild(row);
   }
+
+  // The picture opens the picture dialog.
+  list.querySelectorAll('[data-pic]').forEach((b) =>
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openPictureDialog(Number(b.dataset.pic));
+    }),
+  );
 
   // "no Spotify": link the artist by pasting its Spotify page
   list.querySelectorAll('[data-link-spotify]').forEach((b) =>
@@ -263,14 +271,6 @@ function renderArtistList() {
         alert(`Could not link: ${msg}`);
         b.disabled = false;
       }
-    }),
-  );
-
-  // The picture opens the picture dialog.
-  list.querySelectorAll('[data-pic]').forEach((b) =>
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openPictureDialog(Number(b.dataset.pic));
     }),
   );
 
@@ -585,7 +585,7 @@ function releaseRowEl(rel) {
       </label>
     </div>
     <span class="date${timing === 'undated' ? ' date-unknown' : ''}"${dateTitle ? ` title="${escapeHtml(dateTitle)}"` : ''}>${escapeHtml(dateStr)}</span>
-    <a class="listen" href="/api/releases/${rel.id}/listen" target="_blank" rel="noopener" title="Open in Spotify">Listen ↗</a>
+    <a class="listen" href="/api/releases/${rel.id}/listen" target="_blank" rel="noopener" title="Open in Spotify, or where the release was found">Listen ↗</a>
   `;
   return li;
 }
@@ -979,7 +979,7 @@ async function startPreview(release) {
   // "Open" goes to Spotify, like the feed's "Listen" link.
   const fullLink = $('#player-full');
   fullLink.href = safeUrl(new URL(`/api/releases/${release.id}/listen`, location.href).href);
-  fullLink.title = 'Open in Spotify';
+  fullLink.title = 'Open in Spotify, or where the release was found';
   fullLink.style.display = '';
 
   if ('mediaSession' in navigator) {

@@ -66,35 +66,71 @@ test('pickReleaseMatch: same title and artist only; songs prefer tracks, singles
   assert.equal(links.pickReleaseMatch(hits, 'Other Song', 'Band', null, 'song'), null);
 });
 
-test('resolveSpotifyUrl: exact match is saved and reused; no match gives an unsaved Spotify search', async () => {
+test('resolveListenUrl: exact match is saved and reused; no match gives an unsaved Spotify search', async () => {
   const a = addArtist('Band');
   const rel = addRelease(a, 'Song', 'song', 'https://www.deezer.com/track/1');
   searchItems = { tracks: [track('Song', 'https://open.spotify.com/track/s1', [{ id: 'a1', name: 'Band' }])] };
-  assert.deepEqual(await links.resolveSpotifyUrl(rel), { url: 'https://open.spotify.com/track/s1', exact: true });
+  assert.deepEqual(await links.resolveListenUrl(rel), { url: 'https://open.spotify.com/track/s1', exact: true });
   const saved = db.prepare('SELECT spotify_url FROM releases WHERE id = ?').get(rel) as { spotify_url: string };
   assert.equal(saved.spotify_url, 'https://open.spotify.com/track/s1');
 
   calls.length = 0;
-  await links.resolveSpotifyUrl(rel);
+  await links.resolveListenUrl(rel);
   assert.equal(calls.length, 0, 'saved link: no Spotify request');
 
   const rel2 = addRelease(a, 'Unknown Tune');
   searchItems = {};
-  const r = await links.resolveSpotifyUrl(rel2);
+  const r = await links.resolveListenUrl(rel2);
   assert.equal(r?.exact, false);
   assert.equal(r?.url, 'https://open.spotify.com/search/Band%20Unknown%20Tune');
   const row = db.prepare('SELECT spotify_url FROM releases WHERE id = ?').get(rel2) as { spotify_url: string | null };
   assert.equal(row.spotify_url, null);
-  assert.equal(await links.resolveSpotifyUrl(999999), null);
+  assert.equal(await links.resolveListenUrl(999999), null);
 });
 
-test('resolveSpotifyUrl: Spotify evidence on the release is used without a search', async () => {
+test('resolveListenUrl: without an exact Spotify page, the link of the source that found the release', async () => {
+  const a = addArtist('Fallback');
+  const saved = (id: number) =>
+    (db.prepare('SELECT spotify_url FROM releases WHERE id = ?').get(id) as { spotify_url: string | null }).spotify_url;
+
+  // Spotify answers, but with another song.
+  const links4 = ['https://www.deezer.com/track/9', 'https://music.apple.com/fr/album/9', 'https://fallback.bandcamp.com/track/9', 'https://musicbrainz.org/release-group/9'];
+  searchItems = { tracks: [track('Something Else', 'https://open.spotify.com/track/no', [{ id: 'f', name: 'Fallback' }])] };
+  for (const [i, url] of links4.entries()) {
+    const rel = addRelease(a, `Tune ${i}`, 'song', url);
+    assert.deepEqual(await links.resolveListenUrl(rel), { url, exact: false });
+    assert.equal(saved(rel), null, 'not saved: a later click tries Spotify again');
+  }
+
+  // Spotify fails, then doesn't answer at all.
+  const rel = addRelease(a, 'Offline', 'song', links4[0]);
+  const search = (answer: () => Promise<Response>) => {
+    globalThis.fetch = (async (input: string | URL | Request) =>
+      new URL(String(input)).pathname === '/v1/search' ? answer() : realFetchMock(input)) as typeof fetch;
+  };
+  try {
+    search(async () => json({ error: 'down' }, 500));
+    assert.deepEqual(await links.resolveListenUrl(rel), { url: links4[0], exact: false });
+    links.setSearchTimeout(50);
+    search(() => new Promise(() => {}));
+    assert.deepEqual(await links.resolveListenUrl(rel), { url: links4[0], exact: false });
+    // A stored link that isn't http(s) is never used.
+    const bad = addRelease(a, 'Bad Link', 'song', 'javascript:alert(1)');
+    assert.equal((await links.resolveListenUrl(bad))?.url, 'https://open.spotify.com/search/Fallback%20Bad%20Link');
+  } finally {
+    links.setSearchTimeout(5_000);
+    globalThis.fetch = realFetchMock;
+    searchItems = {};
+  }
+});
+
+test('resolveListenUrl: Spotify evidence on the release is used without a search', async () => {
   const a = addArtist('Evident');
   const rel = addRelease(a, 'Tune');
   db.prepare(`INSERT INTO evidence (artist_id, release_id, source_type, source_key, source_url, raw_title)
     VALUES (?, ?, 'spotify', 'k1', 'https://open.spotify.com/album/ev1', 'Tune')`).run(a, rel);
   calls.length = 0;
-  assert.deepEqual(await links.resolveSpotifyUrl(rel), { url: 'https://open.spotify.com/album/ev1', exact: true });
+  assert.deepEqual(await links.resolveListenUrl(rel), { url: 'https://open.spotify.com/album/ev1', exact: true });
   assert.equal(calls.filter((c) => c.includes('/v1/search')).length, 0);
 });
 

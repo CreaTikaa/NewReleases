@@ -1,6 +1,6 @@
 import express, { Router } from 'express';
 import {
-  CUSTOM_IMAGE_MAX_BYTES, IMAGE_MIME_TYPES, customImageFile, imageMime, removeCustomImageFile,
+  CUSTOM_IMAGE_MAX_BYTES, IMAGE_MIME_TYPES, customImageFile, imageMime, refreshArtistImage, removeCustomImageFile,
   resetArtistImage, saveCustomImage, setCustomImageUrl,
 } from '../artistImages.js';
 import {
@@ -11,8 +11,7 @@ import { z } from 'zod';
 import { db } from '../db.js';
 import { config } from '../config.js';
 import { searchAll, searchMore, upsertArtist } from '../artistResolver.js';
-import { resolveSpotifyUrl, linkArtistToSpotify, parseSpotifyArtistId } from '../spotifyLinks.js';
-import { refreshArtistImage } from '../artistImages.js';
+import { resolveListenUrl, linkArtistToSpotify, parseSpotifyArtistId } from '../spotifyLinks.js';
 import type { ReleaseRow } from '../types.js';
 import { runAllOnce, runArtistOnce, adapterHealthReport, checkSummary } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
@@ -961,13 +960,14 @@ api.post('/artists/:id/spotify', async (req, res) => {
   }
 });
 
-// --- Listen on Spotify -------------------------------------------------------------
+// --- Listen ------------------------------------------------------------------------
 // The feed's "Listen" link. Redirects to the release's Spotify page, found and
-// saved on first use, or to a Spotify search when Spotify has no exact match.
+// saved on first use; else to the link of the source that found the release;
+// else to a Spotify search.
 api.get('/releases/:id/listen', async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad id' });
-  const r = await resolveSpotifyUrl(id);
+  const r = await resolveListenUrl(id);
   if (!r) return res.status(404).json({ error: 'not found' });
   res.redirect(302, r.url);
 });
