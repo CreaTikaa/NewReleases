@@ -127,7 +127,7 @@ async function runSearch(query: string, opts: { fast?: boolean }): Promise<Artis
  *   MusicBrainz is the usual one (its 1.1 s gap makes back-to-back searches
  *   queue): the page then gets its hits from /api/search/more, which reuses
  *   the call already made instead of spending another one.
- * MusicBrainz hits get images from Spotify, then by name from Deezer.
+ * MusicBrainz hits get images by name from the Spotify and Deezer ones.
  */
 async function searchFast(query: string): Promise<ArtistSearchResult> {
   const deadline = Date.now() + FAST_SEARCH_BUDGET_MS;
@@ -141,19 +141,15 @@ async function searchFast(query: string): Promise<ArtistSearchResult> {
     }
   }
 
-  // Images are optional: stop waiting for them a little before the deadline
-  // so the MusicBrainz hits themselves still make it into the answer.
-  const mbWithImages = mbArtistSearch(query).then((hits) => withSpotifyImages(hits, deadline - 100));
-
   const [musicbrainz, spHits, dzHits] = await Promise.all([
-    settle('musicbrainz', mbWithImages, []),
+    settle('musicbrainz', mbArtistSearch(query), []),
     settle('spotify', spotify.searchArtists(query, 8), []),
     settle('deezer', deezer.searchArtists(query, 8), []),
   ]);
 
   const result: ArtistSearchResult = {
     query,
-    musicbrainz,
+    musicbrainz: musicbrainz.map((h) => ({ ...h })), // the cached list stays as it is
     spotify: spHits.map((h) => ({ id: h.id, name: h.name, image: h.images?.[0]?.url, url: h.external_urls?.spotify, popularity: h.popularity })),
     itunes: [],
     deezer: dzHits.map((h) => ({ id: String(h.id), name: h.name, image: h.picture_medium ?? h.picture_big, url: h.link, nb_album: h.nb_album, nb_fan: h.nb_fan })),
@@ -162,11 +158,7 @@ async function searchFast(query: string): Promise<ArtistSearchResult> {
     labels_deferred: true,
     timed_out: timedOut,
   };
-  const dzByName = new Map<string, string>();
-  for (const h of result.deezer) if (h.image) dzByName.set(h.name.toLowerCase(), h.image);
-  for (const h of result.musicbrainz) {
-    if (!h.image) h.image = dzByName.get(h.name.toLowerCase());
-  }
+  lendImages(result);
   return result;
 }
 
@@ -192,18 +184,6 @@ function mbArtistSearch(query: string): Promise<MbHit[]> {
   return hits;
 }
 
-/** Copies of `hits` with Spotify artist images, looked up until `deadline`. */
-async function withSpotifyImages(hits: MbHit[], deadline: number): Promise<MbHit[]> {
-  const out = hits.map((h) => ({ ...h }));
-  await beforeDeadline(Promise.allSettled(out.map(async (h) => {
-    const sp = await spotify.searchArtists(h.name, 3);
-    const lower = h.name.toLowerCase();
-    const img = (sp.find((s) => s.name.toLowerCase() === lower) ?? sp[0])?.images?.[0]?.url;
-    if (img) h.image = img;
-  })), deadline).catch(() => {});
-  return out;
-}
-
 /**
  * The parts Faster Search leaves for later: labels, and the MusicBrainz
  * artists when they missed the deadline (`withArtists`). A part whose
@@ -217,7 +197,7 @@ export async function searchMore(query: string, withArtists: boolean): Promise<{
   // as an unhandled rejection. The label call queues behind the artist call
   // in the MusicBrainz gate, so it still gets one call at a time.
   const [artists, labels] = await Promise.allSettled([
-    withArtists ? mbArtistSearch(query).then((hits) => withSpotifyImages(hits, Date.now() + 1500)) : Promise.resolve(undefined),
+    withArtists ? mbArtistSearch(query) : Promise.resolve(undefined),
     mb.searchLabels(query, 6),
   ]);
   return {
@@ -230,7 +210,7 @@ export async function searchMore(query: string, withArtists: boolean): Promise<{
 
 /**
  * Fill in real artist artwork for MusicBrainz/iTunes hits where the platform
- * itself exposes none. MB hits get cross-referenced against Spotify by name;
+ * itself exposes none. MB hits borrow one from a same-name hit (lendImages);
  * iTunes hits get the cover of their first album via a single batched lookup.
  */
 async function enrichWithImages(result: ArtistSearchResult): Promise<void> {
@@ -250,37 +230,22 @@ async function enrichWithImages(result: ArtistSearchResult): Promise<void> {
     })());
   }
 
-  // MusicBrainz: try Spotify cross-reference first (richer images), then fall
-  // back to a name-match against the iTunes hits already enriched in this same
-  // response. The fallback is zero-cost and works even when Spotify is blocked
-  // by dev-mode Premium restrictions.
-  const missingMb = result.musicbrainz.filter((h) => !h.image).slice(0, 8);
-  if (missingMb.length) {
-    tasks.push(Promise.allSettled(missingMb.map(async (h) => {
-      try {
-        const hits = await spotify.searchArtists(h.name, 3);
-        const lower = h.name.toLowerCase();
-        const match = hits.find((s) => s.name.toLowerCase() === lower) ?? hits[0];
-        const img = match?.images?.[0]?.url;
-        if (img) h.image = img;
-      } catch { /* silent */ }
-    })));
-  }
-
   await Promise.all(tasks);
+  lendImages(result);
+}
 
-  // Final fallback: copy the image from any iTunes hit whose name matches a
-  // MusicBrainz hit (case-insensitive). Catches the common case where the same
-  // artist appears in both sources and Spotify is unavailable.
-  const itByName = new Map<string, string>();
-  for (const h of result.itunes) {
-    if (h.image) itByName.set(h.name.toLowerCase(), h.image);
+/**
+ * MusicBrainz has no pictures: take them from the Spotify, Deezer and iTunes
+ * hits of the same search with the same name. Asking Spotify for each hit cost
+ * up to 8 requests of a small daily quota per search.
+ */
+function lendImages(r: Pick<ArtistSearchResult, 'musicbrainz' | 'spotify' | 'deezer' | 'itunes'>): void {
+  const byName = new Map<string, string>();
+  for (const h of [...r.spotify, ...r.deezer, ...r.itunes]) {
+    const name = h.name.toLowerCase();
+    if (h.image && !byName.has(name)) byName.set(name, h.image);
   }
-  for (const h of result.musicbrainz) {
-    if (h.image) continue;
-    const img = itByName.get(h.name.toLowerCase());
-    if (img) h.image = img;
-  }
+  for (const h of r.musicbrainz) h.image ??= byName.get(h.name.toLowerCase());
 }
 
 async function lookupDirect(d: ParsedLookup): Promise<ArtistSearchResult> {

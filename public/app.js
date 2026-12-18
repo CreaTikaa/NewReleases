@@ -1342,9 +1342,9 @@ async function loadDeferred(q, seq, first) {
     bindFollowButtons(box);
   };
   if (mbLate) {
-    // Same fallback as the server: a Deezer hit with the same name lends its image.
-    const dzImg = new Map((first.deezer ?? []).filter((h) => h.image).map((h) => [h.name.toLowerCase(), h.image]));
-    const mbHits = (r?.musicbrainz ?? []).map((h) => (h.image ? h : { ...h, image: dzImg.get(h.name.toLowerCase()) }));
+    // As on the server (lendImages): a same-name Spotify or Deezer hit lends its image.
+    const lent = new Map([...(first.deezer ?? []), ...(first.spotify ?? [])].filter((h) => h.image).map((h) => [h.name.toLowerCase(), h.image]));
+    const mbHits = (r?.musicbrainz ?? []).map((h) => (h.image ? h : { ...h, image: lent.get(h.name.toLowerCase()) }));
     fill('#search-mb', r?.musicbrainz ? renderSection('MusicBrainz', 'mb', mbHits, mbMeta) : failed('mb', 'MusicBrainz'));
   }
   fill('#search-labels', r?.labels ? renderSection('Labels', 'lb', r.labels, mbMeta) : failed('lb', 'Labels'));
@@ -1356,7 +1356,7 @@ function spotifyPausedText(iso) {
   const when = t.toLocaleString([], sameDay
     ? { hour: '2-digit', minute: '2-digit' }
     : { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  return `Spotify has stopped answering this app until ${when} (too many requests).`;
+  return `Spotify is paused until ${when}: it stopped answering this app.`;
 }
 
 function renderSearch(r) {
@@ -1388,7 +1388,7 @@ function renderSearch(r) {
   out.innerHTML = `
     <p class="search-hint muted">Each row is a separate artist on that platform; they aren't necessarily the same person. Pick the exact one you want.</p>
     ${late.length ? `<p class="search-hint muted">Faster Search: ${escapeHtml(late.join(', '))} did not answer in time. Search again, or untick Faster Search.</p>` : ''}
-    ${paused ? `<p class="search-hint">${escapeHtml(paused)} Follow the artist from another source: the Spotify link is added later.</p>` : ''}
+    ${paused ? `<p class="search-hint">${escapeHtml(paused)} You can follow the artist from another source; the Spotify link is looked up later.</p>` : ''}
     ${renderSection('Spotify', 'sp', sp, spotifyMeta, paused ? 'paused' : 'no matches')}
     ${renderSection('Deezer', 'dz', dz, deezerMeta)}
     <div id="search-mb">${mbLate ? pending('mb', 'MusicBrainz') : renderSection('MusicBrainz', 'mb', mb, mbMeta)}</div>
