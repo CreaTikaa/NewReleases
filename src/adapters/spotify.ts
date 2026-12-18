@@ -1,4 +1,4 @@
-import { fetchWithRetry } from '../util.js';
+import { fetchWithRetry, safeHttpUrl } from '../util.js';
 import { config } from '../config.js';
 import type { ArtistRow, RawEvidence, ReleaseKind } from '../types.js';
 
@@ -222,6 +222,31 @@ export async function getArtist(id: string): Promise<SpotifyArtistHit | null> {
   }
 }
 
+/** How long to wait for Spotify's public page. */
+const PAGE_TIMEOUT_MS = 5_000;
+
+/**
+ * An artist's name and picture from Spotify's public oEmbed page. It needs no
+ * key and doesn't count toward the API quota, so a pasted link still works
+ * while the API is paused.
+ */
+export async function getArtistFromPage(id: string): Promise<SpotifyArtistHit | null> {
+  const page = `https://open.spotify.com/artist/${encodeURIComponent(id)}`;
+  try {
+    const res = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(page)}`, {
+      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { title?: unknown; thumbnail_url?: unknown };
+    const name = typeof j.title === 'string' ? j.title.trim() : '';
+    if (!name) return null;
+    const image = safeHttpUrl(j.thumbnail_url);
+    return { id, name, images: image ? [{ url: image }] : [], external_urls: { spotify: page } };
+  } catch {
+    return null;
+  }
+}
+
 interface PlaylistTracksResp {
   items?: { track?: { artists?: { id: string; name: string }[] } | null }[];
   next?: string | null;
@@ -284,7 +309,7 @@ export async function getPlaylistArtists(playlistId: string, cap = 500): Promise
 }
 
 export function parsePlaylistId(input: string): string | null {
-  const m = /open\.spotify\.com\/playlist\/([A-Za-z0-9]+)/.exec(input)
+  const m = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/([A-Za-z0-9]+)/.exec(input)
     ?? /^spotify:playlist:([A-Za-z0-9]+)/.exec(input);
   return m ? m[1] : null;
 }

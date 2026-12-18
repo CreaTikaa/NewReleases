@@ -43,8 +43,8 @@ export interface ParsedLookup {
 
 export function parseDirectLookup(input: string): ParsedLookup | null {
   const s = input.trim();
-  // Spotify URL or URI
-  let m = /open\.spotify\.com\/artist\/([A-Za-z0-9]+)/.exec(s)
+  // Spotify URL (with or without a language part, like /intl-fr/) or URI
+  let m = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?artist\/([A-Za-z0-9]+)/.exec(s)
     ?? /^spotify:artist:([A-Za-z0-9]+)/.exec(s);
   if (m) return { platform: 'spotify', id: m[1] };
   // MusicBrainz URL
@@ -279,7 +279,7 @@ async function lookupDirect(d: ParsedLookup): Promise<ArtistSearchResult> {
     musicbrainz: [], spotify: [], itunes: [], deezer: [], bandcamp: [], labels: [],
   };
   if (d.platform === 'spotify') {
-    const a = await spotify.getArtist(d.id);
+    const a = (await spotify.getArtist(d.id)) ?? (await spotify.getArtistFromPage(d.id));
     if (a) empty.spotify = [{ id: a.id, name: a.name, image: a.images?.[0]?.url, url: a.external_urls?.spotify, popularity: a.popularity }];
   } else if (d.platform === 'musicbrainz') {
     const a = await mb.resolveArtistByMbid(d.id);
