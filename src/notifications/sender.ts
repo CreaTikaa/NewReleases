@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { db } from '../db.js';
 import type { ReleaseRow } from '../types.js';
 import { safeHttpUrl } from '../util.js';
+import { resolveListenUrl } from '../spotifyLinks.js';
 
 let transporter: Transporter | null = null;
 
@@ -31,9 +32,23 @@ function escape(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
 
-function buildEmail(release: ReleaseRow, artistName: string): { subject: string; text: string; html: string } {
+/**
+ * The link Discord and e-mail alerts send, the same as the Listen button's: the
+ * release's Spotify page, else the link of the source that found it, else a
+ * Spotify search.
+ */
+export async function listenUrl(releaseId: number, release: ReleaseRow): Promise<string | null> {
+  try {
+    const listen = await resolveListenUrl(releaseId);
+    if (listen) return listen.url;
+  } catch (err) {
+    console.warn(`[notify] listen link for release ${releaseId} failed:`, (err as Error).message);
+  }
+  return safeHttpUrl(release.canonical_url);
+}
+
+function buildEmail(release: ReleaseRow, artistName: string, url: string | null): { subject: string; text: string; html: string } {
   const subject = `New release from ${artistName}: ${release.display_title}`;
-  const url = safeHttpUrl(release.canonical_url);
   const lines = [
     `${artistName} just released a new track.`,
     '',
@@ -61,13 +76,53 @@ async function discordGate(): Promise<void> {
   discordLastSentAt = Date.now();
 }
 
-async function sendDiscord(release: ReleaseRow, artistName: string): Promise<void> {
-  if (!config.discord.enabled) return;
-  await discordGate();
+export type DiscordMention = {
+  text: string;
+  allowed_mentions: { parse: string[]; users?: string[] };
+};
+
+/**
+ * DISCORD_MENTION: "everyone" or "here" (with or without the @), a Discord
+ * user ID, or "<@ID>". Anything else is not a mention (null).
+ */
+export function parseDiscordMention(raw: string | null | undefined): DiscordMention | null {
+  const v = (raw ?? '').trim();
+  if (/^@?everyone$/i.test(v)) return { text: '@everyone', allowed_mentions: { parse: ['everyone'] } };
+  if (/^@?here$/i.test(v)) return { text: '@here', allowed_mentions: { parse: ['everyone'] } };
+  const user = /^(?:<@!?)?(\d{17,20})>?$/.exec(v);
+  if (user) return { text: `<@${user[1]}>`, allowed_mentions: { parse: [], users: [user[1]] } };
+  return null;
+}
+
+/** Discord markdown and mention characters in titles show as typed. */
+function discordText(s: string, max = 200): string {
+  const cut = s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  return cut.replace(/[\\*_~`|<>@[\]()]/g, (c) => `\\${c}`);
+}
+
+/** A URL safe inside a markdown link: parentheses and spaces would end it early. */
+function markdownLinkTarget(url: string): string {
+  return url.replace(/[() ]/g, (c) => ({ '(': '%28', ')': '%29', ' ': '%20' }[c]!));
+}
+
+/**
+ * The webhook payload. Everything sits in the embed: "New release from
+ * Artist: Title", then a "Listen here" link, the date and the cover. Only the
+ * ping goes in the message text, because Discord never pings from an embed.
+ * allowed_mentions limits pings to the configured one.
+ */
+export function buildDiscordPayload(
+  release: ReleaseRow,
+  artistName: string,
+  url: string | null,
+  mention: DiscordMention | null,
+): Record<string, unknown> {
+  const description = [
+    `New release from **${discordText(artistName)}**: ${discordText(release.display_title)}`,
+    url ? `**[Listen here](${markdownLinkTarget(url)})**` : '',
+  ].filter(Boolean).join('\n\n');
   const embed: Record<string, unknown> = {
-    author: { name: artistName },
-    title: release.display_title,
-    url: safeHttpUrl(release.canonical_url) ?? undefined,
+    description,
     color: 0x3b82f6,
     fields: release.release_date
       ? [{ name: 'Release date', value: release.release_date.slice(0, 10), inline: true }]
@@ -76,10 +131,27 @@ async function sendDiscord(release: ReleaseRow, artistName: string): Promise<voi
     timestamp: new Date().toISOString(),
     footer: { text: 'NewReleases' },
   };
+  return {
+    ...(mention ? { content: mention.text } : {}),
+    embeds: [embed],
+    allowed_mentions: mention?.allowed_mentions ?? { parse: [] },
+  };
+}
+
+let warnedBadMention = false;
+
+async function sendDiscord(release: ReleaseRow, artistName: string, url: string | null): Promise<void> {
+  if (!config.discord.enabled) return;
+  const mention = parseDiscordMention(config.discord.mention);
+  if (config.discord.mention && !mention && !warnedBadMention) {
+    warnedBadMention = true;
+    console.warn('[notify] DISCORD_MENTION is not everyone, here or a user ID: alerts go out without a ping');
+  }
+  await discordGate();
   const res = await fetch(config.discord.webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ embeds: [embed] }),
+    body: JSON.stringify(buildDiscordPayload(release, artistName, url, mention)),
   });
   if (!res.ok) throw new Error(`Discord webhook -> ${res.status}`);
 }
@@ -236,11 +308,12 @@ async function deliver(
 ): Promise<boolean> {
   const release = row as unknown as ReleaseRow;
   try {
+    const url = await listenUrl(row.release_id, release);
     if (channel === 'email') {
-      const { subject, text, html } = buildEmail(release, row.artist_name);
+      const { subject, text, html } = buildEmail(release, row.artist_name, url);
       await sendMail(config.notifyEmail, subject, text, html);
     } else {
-      await sendDiscord(release, row.artist_name);
+      await sendDiscord(release, row.artist_name, url);
     }
     db.prepare(
       `UPDATE notifications SET status = 'delivered', delivered_at = datetime('now'), error = NULL
