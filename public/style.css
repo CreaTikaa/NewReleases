@@ -173,6 +173,60 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .artist-row:hover .artist-count,
   .artist-row:focus-within .artist-count { display: none; }
 }
+/* The picture is a button: a pencil (or + when none was found) on hover. */
+.pic-btn {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.pic-edit {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.pic-btn:hover .pic-edit,
+.pic-btn:focus-visible .pic-edit { opacity: 1; }
+#pic-dialog .modal-body { display: flex; flex-direction: column; gap: 10px; }
+.pic-current { display: flex; align-items: center; gap: 14px; }
+#pic-preview { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; background: var(--bg-soft); }
+.file-btn { position: relative; display: inline-flex; align-self: flex-start; cursor: pointer; }
+.file-btn input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.pic-url-row { display: flex; gap: 8px; }
+.pic-url-row input { flex: 1; min-width: 0; }
+.pic-actions { display: flex; justify-content: flex-end; }
+#pic-dialog .secondary {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+#pic-dialog .secondary:hover:not(:disabled) { border-color: var(--accent-dim); color: var(--accent); }
+#pic-dialog .secondary:disabled { opacity: 0.45; cursor: default; }
+#pic-url {
+  padding: 7px 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+#pic-url:focus { outline: none; border-color: var(--accent-dim); }
 /* Artist picture (Spotify, else Deezer, else a letter avatar). */
 .artist-pic {
   flex: 0 0 auto;
