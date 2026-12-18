@@ -17,7 +17,8 @@ export function safeHttpUrl(u: unknown): string | null {
   }
 }
 
-export function normalizeTitle(title: string): string {
+/** Lowercase, without accents, featured artists and "official video" notes. */
+function withoutTitleExtras(title: string): string {
   return title
     .toLowerCase()
     .normalize('NFKD')
@@ -25,7 +26,11 @@ export function normalizeTitle(title: string): string {
     .replace(/\(feat\.?[^)]*\)|\[feat\.?[^\]]*\]/g, '')
     .replace(/\(ft\.?[^)]*\)|\[ft\.?[^\]]*\]/g, '')
     .replace(/\((official|lyric|audio|visualizer|music)[^)]*video\)/g, '')
-    .replace(/\bofficial (audio|video|music video|lyric video)\b/g, '')
+    .replace(/\bofficial (audio|video|music video|lyric video)\b/g, '');
+}
+
+export function normalizeTitle(title: string): string {
+  return withoutTitleExtras(title)
     .replace(/[–—\-]+/g, ' ')
     .replace(/[^a-z0-9 ]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -55,6 +60,36 @@ export function normalizeArtistName(name: string): string {
     .replace(/[^a-z0-9]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * `s` for an exact comparison: case, accents and punctuation don't count, the
+ * letters and digits of every script do. normalizeTitle and
+ * normalizeArtistName keep only a-z and 0-9, so there any two Japanese titles
+ * are both ''. Japanese voicing marks, which tell か from が, are kept. Text
+ * with no letter or digit at all ("÷", "!!!") stays as it is.
+ */
+function comparable(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f\ufe00-\ufe0f]/g, '')
+    .replace(/[\u02b0-\u02ff]/g, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
+    .trim() || s.trim();
+}
+
+/** Equal for the same release title, ignoring the extras normalizeTitle ignores. */
+export function titleKey(title: string): string {
+  return comparable(withoutTitleExtras(title));
+}
+
+export function sameTitle(a: string, b: string): boolean {
+  return titleKey(a) === titleKey(b);
+}
+
+export function sameArtistName(a: string, b: string): boolean {
+  return comparable(a) === comparable(b);
 }
 
 export function parseIsoDuration(iso: string | undefined): number | undefined {
