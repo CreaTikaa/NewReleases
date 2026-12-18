@@ -66,8 +66,10 @@ export function normalizeArtistName(name: string): string {
  * `s` for an exact comparison: case, accents and punctuation don't count, the
  * letters and digits of every script do. normalizeTitle and
  * normalizeArtistName keep only a-z and 0-9, so there any two Japanese titles
- * are both ''. Japanese voicing marks, which tell か from が, are kept. Text
- * with no letter or digit at all ("÷", "!!!") stays as it is.
+ * are both ''. Japanese voicing marks, which tell か from が, are kept; spaces
+ * next to a Japanese or Chinese character are not, because sources disagree on
+ * them (ラスト・ダンス, ラストダンス). Text with no letter or digit at all ("÷",
+ * "!!!") stays as it is.
  */
 function comparable(s: string): string {
   return s
@@ -76,6 +78,7 @@ function comparable(s: string): string {
     .replace(/[\u0300-\u036f\ufe00-\ufe0f]/g, '')
     .replace(/[\u02b0-\u02ff]/g, ' ')
     .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
+    .replace(/(?<=[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}]) | (?=[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}])/gu, '')
     .trim() || s.trim();
 }
 

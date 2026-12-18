@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { useTempEnv } from './helpers.js';
 
 useTempEnv();
-const { db } = await import('../src/db.js');
+const { db, migrate } = await import('../src/db.js');
 const { ingestEvidence } = await import('../src/pipeline/ingest.js');
 import type { RawEvidence, ReleaseRow } from '../src/types.js';
 
@@ -74,4 +74,31 @@ test('item 3: non-http URLs are dropped at ingest', () => {
   const good = releasesOf(a).find((x) => x.display_title === 'Good Links')!;
   assert.equal(good.canonical_url, 'https://example.com/a');
   assert.equal(good.image_url, 'https://img.example/x.jpg');
+});
+
+const song = (release_date: string) => ({ release_kind: 'song' as const, track_count: 1, duration_seconds: 200, release_date });
+
+test('two different Japanese titles close in date are two releases', () => {
+  const a = addArtist('Ado');
+  ingestEvidence([ev(a, '踊', song('2026-11-01'))]);
+  ingestEvidence([ev(a, '新時代', song('2026-12-10'))]);
+  ingestEvidence([ev(a, '花 (English Ver.)', song('2026-12-11')), ev(a, '雪 (English Ver.)', song('2026-12-12'))]);
+  assert.deepEqual(releasesOf(a).map((r) => r.display_title), ['踊', '新時代', '花 (English Ver.)', '雪 (English Ver.)']);
+});
+
+test('the same Japanese title from two sources still merges, whatever the spacing', () => {
+  const a = addArtist('Ado Twice');
+  ingestEvidence([ev(a, 'ラスト・ダンス', song('2026-12-01'))]);
+  ingestEvidence([ev(a, 'ラストダンス (feat. 初音ミク)', song('2026-12-02'), { source_type: 'itunes' })]);
+  assert.equal(releasesOf(a).length, 1);
+});
+
+test('titles stored by an older version are updated at start, so new evidence finds its release', () => {
+  const a = addArtist('Upgraded');
+  ingestEvidence([ev(a, '踊', song('2026-12-01')), ev(a, 'Déjà Vu', song('2026-12-01'))]);
+  db.prepare(`UPDATE releases SET normalized_title = '' WHERE artist_id = ? AND display_title = '踊'`).run(a);
+  migrate();
+  assert.deepEqual(releasesOf(a).map((r) => r.normalized_title), ['踊', 'deja vu']);
+  ingestEvidence([ev(a, '踊', song('2026-12-02'), { source_type: 'itunes' })]);
+  assert.equal(releasesOf(a).length, 2);
 });
