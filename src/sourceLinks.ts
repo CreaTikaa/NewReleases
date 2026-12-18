@@ -10,7 +10,8 @@ import type { ArtistRow } from './types.js';
  * When Spotify is down or rate-limited, nothing checks them: no releases, no
  * picture, and "Check" does nothing. Here they get a Deezer and an iTunes ID,
  * found by name and confirmed by release titles, so the other sources cover
- * them too.
+ * them too. The titles are the ones Spotify gave, or, for an artist followed
+ * while Spotify is down, the ones Deezer and iTunes have in common.
  */
 
 /** Tried again a day later when nothing was found. */
@@ -43,6 +44,25 @@ export function pickSameArtist(name: string, knownTitles: string[], candidates: 
   return matches.length === 1 ? matches[0].id : null;
 }
 
+/**
+ * For an artist with no known titles: Deezer and iTunes confirm each other.
+ * Only when each has exactly one artist with exactly this name, and the two
+ * share at least two release titles.
+ */
+export function pickMutualMatch(
+  name: string, deezerHits: SourceCandidate[], itunesHits: SourceCandidate[],
+): { deezer: string; itunes: string } | null {
+  const want = normalizeArtistName(name);
+  // A name with no Latin letters or digits normalizes to '' and would equal any other such name.
+  if (!want) return null;
+  const same = (l: SourceCandidate[]) => l.filter((c) => normalizeArtistName(c.name) === want);
+  const [dz, it] = [same(deezerHits), same(itunesHits)];
+  if (dz.length !== 1 || it.length !== 1) return null;
+  const known = new Set(dz[0].titles.map(titleKey).filter(Boolean));
+  const shared = new Set(it[0].titles.map(titleKey).filter((t) => known.has(t)));
+  return shared.size >= 2 ? { deezer: dz[0].id, itunes: it[0].id } : null;
+}
+
 /** Only Spotify covers this artist: no other source ID at all. */
 export function onlySpotify(a: ArtistRow): boolean {
   return a.entity_type === 'artist' && !!a.spotify_id && !a.deezer_id && !a.itunes_artist_id
@@ -68,46 +88,88 @@ async function itunesCandidates(name: string): Promise<SourceCandidate[]> {
 }
 
 const FIELD = { deezer: 'deezer_id', itunes: 'itunes_artist_id' } as const;
+type LinkSource = keyof typeof FIELD;
 
-/**
- * Link a Spotify-only artist to Deezer and iTunes. Needs the releases Spotify
- * already gave (their titles confirm the match), so it does nothing before the
- * first Spotify sync. At most once a day per artist unless `force`. Refreshes
- * the picture after a link. Returns the sources linked.
- */
-export async function linkOtherSources(artistId: number, opts: { force?: boolean } = {}): Promise<string[]> {
-  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
-  if (!artist || !onlySpotify(artist)) return [];
-  const key = `sourcelink:${artistId}`;
+/** True, and the try is recorded, unless the last one was less than a day ago. */
+function claimTry(key: string, force: boolean | undefined): boolean {
   const last = db.prepare('SELECT value FROM adapter_state WHERE key = ?').get(key) as { value: string } | undefined;
-  if (!opts.force && last && Date.now() - Number(last.value) < RETRY_MS) return [];
-
-  const titles = (db.prepare(
-    `SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
-  ).all(artistId) as { display_title: string }[]).map((r) => r.display_title);
-  if (!titles.length) return [];
-
+  if (!force && last && Date.now() - Number(last.value) < RETRY_MS) return false;
   db.prepare(
     `INSERT INTO adapter_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
   ).run(key, String(Date.now()));
+  return true;
+}
+
+function knownTitles(artistId: number): string[] {
+  return (db.prepare(
+    `SELECT display_title FROM releases WHERE artist_id = ? AND state != 'discarded'`,
+  ).all(artistId) as { display_title: string }[]).map((r) => r.display_title);
+}
+
+/** Save a source ID. False when another followed artist already uses it (UNIQUE column). */
+function saveLink(artist: ArtistRow, source: LinkSource, id: string): boolean {
+  const field = FIELD[source];
+  if (db.prepare(`SELECT 1 FROM artists WHERE ${field} = ?`).get(id)) return false;
+  // The new source brings the whole back catalog. Clearing the baseline in the
+  // same UPDATE makes the next baselineArtist mute it; with the old baseline
+  // kept, that call does nothing and the catalog goes out as alerts.
+  db.prepare(
+    `UPDATE artists SET ${field} = ?, notify_baseline_at = NULL, updated_at = datetime('now') WHERE id = ?`,
+  ).run(id, artist.id);
+  console.log(`[links] ${artist.canonical_name}: linked ${source} ${id}`);
+  return true;
+}
+
+/**
+ * Link a Spotify-only artist to Deezer and iTunes, confirmed by the releases
+ * Spotify already gave; without any, it does nothing (see linkWithoutTitles).
+ * At most once a day per artist unless `force`. Refreshes the picture after a
+ * link. Returns the sources linked.
+ */
+export async function linkOtherSources(artistId: number, opts: { force?: boolean } = {}): Promise<string[]> {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
+  if (!artist || !onlySpotify(artist)) return [];
+  const titles = knownTitles(artistId);
+  if (!titles.length || !claimTry(`sourcelink:${artistId}`, opts.force)) return [];
 
   const linked: string[] = [];
   for (const [source, find] of [['deezer', deezerCandidates], ['itunes', itunesCandidates]] as const) {
     try {
       const id = pickSameArtist(artist.canonical_name, titles, await find(artist.canonical_name));
-      if (!id) continue;
-      const field = FIELD[source];
-      // UNIQUE column: another followed artist may already use this ID.
-      if (db.prepare(`SELECT 1 FROM artists WHERE ${field} = ?`).get(id)) continue;
-      db.prepare(`UPDATE artists SET ${field} = ?, updated_at = datetime('now') WHERE id = ?`).run(id, artistId);
-      console.log(`[links] ${artist.canonical_name}: linked ${source} ${id}`);
-      linked.push(source);
+      if (id && saveLink(artist, source, id)) linked.push(source);
     } catch (err) {
       console.warn(`[links] ${artist.canonical_name} (${source}):`, (err as Error).message);
     }
   }
   // A Deezer ID can bring the picture Spotify couldn't give.
+  if (linked.length) await refreshArtistImage(artistId, { force: true }).catch(() => false);
+  return linked;
+}
+
+/**
+ * The same for an artist followed while Spotify is down: no release is known,
+ * so Deezer and iTunes have to confirm each other (pickMutualMatch). Called
+ * only after a failed Spotify check, because Spotify's own titles are better
+ * proof. Its daily limit is separate, so a failed try here doesn't hold back
+ * linkOtherSources once Spotify answers again.
+ */
+export async function linkWithoutTitles(artistId: number, opts: { force?: boolean } = {}): Promise<string[]> {
+  const artist = db.prepare('SELECT * FROM artists WHERE id = ?').get(artistId) as ArtistRow | undefined;
+  if (!artist || !onlySpotify(artist) || knownTitles(artistId).length) return [];
+  if (!claimTry(`sourcelink-mutual:${artistId}`, opts.force)) return [];
+
+  const linked: string[] = [];
+  try {
+    const name = artist.canonical_name;
+    const match = pickMutualMatch(name, await deezerCandidates(name), await itunesCandidates(name));
+    if (!match) return [];
+    for (const source of ['deezer', 'itunes'] as const) {
+      if (saveLink(artist, source, match[source])) linked.push(source);
+    }
+  } catch (err) {
+    console.warn(`[links] ${artist.canonical_name} (deezer + itunes):`, (err as Error).message);
+  }
   if (linked.length) await refreshArtistImage(artistId, { force: true }).catch(() => false);
   return linked;
 }
