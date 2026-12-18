@@ -9,7 +9,7 @@ import { config } from '../config.js';
 import { searchAll, searchMore, upsertArtist } from '../artistResolver.js';
 import { resolveListenUrl } from '../spotifyLinks.js';
 import type { ReleaseRow } from '../types.js';
-import { runAllOnce, runArtistOnce, adapterHealthReport } from '../scheduler.js';
+import { runAllOnce, runArtistOnce, adapterHealthReport, checkSummary } from '../scheduler.js';
 import { rescoreAll } from '../pipeline/ingest.js';
 import { EDITABLE_KEYS, SECRET_KEYS, settingsView, writeEnv, readEnv, isSafeEnvValue } from '../settings.js';
 import { parseDiscordMention } from '../notifications/sender.js';
@@ -677,8 +677,9 @@ api.post('/artists/:id/poll', async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
   try {
-    await runArtistOnce(id);
-    res.json({ ok: true });
+    const report = await runArtistOnce(id);
+    if (!report) return res.status(404).json({ error: 'not found' });
+    res.json({ ok: true, report, summary: checkSummary(report) });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

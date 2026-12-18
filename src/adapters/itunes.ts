@@ -116,6 +116,21 @@ export async function searchArtists(term: string, limit = 8): Promise<ItunesArti
   return json.results ?? [];
 }
 
+/** The titles of an artist's albums, EPs and singles (up to 200). */
+export async function getAlbumTitles(id: string): Promise<string[]> {
+  await gate();
+  const url = new URL(LOOKUP);
+  url.searchParams.set('id', id);
+  url.searchParams.set('entity', 'album');
+  url.searchParams.set('limit', '200');
+  const res = await fetchWithRetry(url.toString());
+  if (!res.ok) throw new Error(`iTunes album lookup -> ${res.status}`);
+  const json = (await res.json()) as { results?: ItunesResult[] };
+  return (json.results ?? [])
+    .filter((r) => r.wrapperType === 'collection' && r.collectionName)
+    .map((r) => r.collectionName as string);
+}
+
 /**
  * Release dates for a set of collection (album) ids, one batched call.
  *
